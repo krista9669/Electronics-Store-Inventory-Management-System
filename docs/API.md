@@ -18,7 +18,18 @@ The exact request schemas, response formats, HTTP methods, and authorization req
 
 The login request uses the application's configured credential fields. On successful authentication, the response includes an access token and user role.
 
+After three consecutive failed password attempts, the account is locked for 14 hours. A successful login resets the failed-attempt counter.
+
 Protected endpoints require authentication according to the application's security configuration.
+
+### Change History
+
+Successful user and inventory changes, including component edits/deletions,
+stock movements, purchase-order changes, and image additions/replacements/removals,
+are recorded with the acting user, UTC timestamp, entity, action, and change
+details. Entries are stored in the configured database's `change_logs` table and
+appended to `change_history.csv` in the project root. Set
+`EIMS_CHANGE_LOG_CSV` to use another CSV path.
 
 ## 3. Inventory Management
 

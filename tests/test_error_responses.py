@@ -1,7 +1,11 @@
+from datetime import datetime, timedelta, timezone
+
 from sqlalchemy.exc import IntegrityError
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.db import SessionLocal
+from app.models import User
 
 
 def auth(token):
@@ -80,6 +84,51 @@ def test_invalid_login_returns_safe_authentication_error(client):
     assert response.json()["error"]["message"] == "Invalid credentials"
     assert "password" not in response.text.lower()
     assert "hash" not in response.text.lower()
+
+
+def test_login_locks_account_after_three_failures_for_fourteen_hours(client):
+    for attempt in range(3):
+        response = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "not-the-password"},
+        )
+        assert response.status_code == 401
+        if attempt < 2:
+            assert response.json()["error"]["message"] == "Invalid credentials"
+        else:
+            assert "14-hour" in response.json()["error"]["message"]
+
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "Admin@12345"},
+    )
+    assert response.status_code == 401
+    assert "locked" in response.json()["error"]["message"].lower()
+
+    with SessionLocal() as db:
+        user = db.query(User).filter_by(username="admin").one()
+        assert user.failed_login_attempts == 3
+        assert user.locked_until is not None
+
+        locked_until = user.locked_until
+        if locked_until.tzinfo is None:
+            locked_until = locked_until.replace(tzinfo=timezone.utc)
+        remaining = locked_until - datetime.now(timezone.utc)
+        assert timedelta(hours=13, minutes=59) < remaining <= timedelta(hours=14)
+
+        user.locked_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db.commit()
+
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "Admin@12345"},
+    )
+    assert response.status_code == 200
+
+    with SessionLocal() as db:
+        user = db.query(User).filter_by(username="admin").one()
+        assert user.failed_login_attempts == 0
+        assert user.locked_until is None
 
 
 def test_super_admin_can_create_accounts_and_view_user_action_logs(client):

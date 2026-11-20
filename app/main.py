@@ -11,7 +11,7 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 from pathlib import Path
 import io
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import Depends, FastAPI, HTTPException, Query, File, UploadFile, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy.orm import Session
 from .bootstrap import initialize_database
+from .change_log import record_change
 from .db import get_db
 from .models import (
     AuditLog,
@@ -60,6 +61,8 @@ from .schemas import (
     UserResponse,
 )
 from .security import (
+    LOGIN_LOCKOUT_HOURS,
+    LOGIN_MAX_FAILED_ATTEMPTS,
     create_access_token,
     get_current_user,
     hash_password,
@@ -192,7 +195,49 @@ def health():
 @app.post("/api/auth/login", response_model=LoginResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)):
     user = repositories.find_user_by_username(db, payload.username.strip())
-    if not user or not user.active or not verify_password(payload.password, user.password_hash):
+    now = datetime.now(timezone.utc)
+    lockout_detail = (
+        "Account locked after too many failed login attempts. "
+        f"The {LOGIN_LOCKOUT_HOURS}-hour lockout period must expire "
+        "before another login."
+    )
+
+    if user and user.active and user.locked_until is not None:
+        locked_until = user.locked_until
+        if locked_until.tzinfo is None:
+            locked_until = locked_until.replace(tzinfo=timezone.utc)
+
+        if now < locked_until:
+            repositories.create_user_action_log(
+                db,
+                user=None,
+                action="LOGIN_FAILED",
+                resource="/api/auth/login",
+                details="Invalid credentials",
+            )
+            raise HTTPException(
+                status_code=401,
+                detail=lockout_detail,
+            )
+
+        user.failed_login_attempts = 0
+        user.locked_until = None
+
+    if (
+        not user
+        or not user.active
+        or not verify_password(payload.password, user.password_hash)
+    ):
+        if user and user.active:
+            user.failed_login_attempts += 1
+            if user.failed_login_attempts >= LOGIN_MAX_FAILED_ATTEMPTS:
+                user.locked_until = now + timedelta(hours=LOGIN_LOCKOUT_HOURS)
+
+        is_locked = (
+            user is not None
+            and user.active
+            and user.locked_until is not None
+        )
         repositories.create_user_action_log(
             db,
             user=None,
@@ -200,9 +245,16 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
             resource="/api/auth/login",
             details="Invalid credentials",
         )
+        if is_locked:
+            raise HTTPException(
+                status_code=401,
+                detail=lockout_detail,
+            )
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
-    user.last_activity = datetime.now(timezone.utc)
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    user.last_activity = now
     db.commit()
     repositories.create_user_action_log(
         db,
@@ -239,6 +291,14 @@ def create_user(
         resource=f"/api/users/{account.id}",
         details=f"Created {account.role} account {account.username}",
     )
+    record_change(
+        db,
+        actor=user,
+        action="USER_CREATED",
+        entity_type="user",
+        entity_id=account.id,
+        changes={"username": account.username, "role": account.role},
+    )
     return account
 
 
@@ -258,6 +318,22 @@ def component_response_data(component: Component, user: User) -> dict:
     if user.role not in {"SUPER_ADMIN", "ADMIN"}:
         data["created_at"] = None
     return data
+
+
+def component_snapshot(component: Component) -> dict:
+    return {
+        "id": component.id,
+        "sku": component.sku,
+        "name": component.name,
+        "category": component.category,
+        "quantity": component.quantity,
+        "unit_price": component.unit_price,
+        "supplier": component.supplier,
+        "branch": component.branch,
+        "reorder_level": component.reorder_level,
+        "image_url": component.image_url,
+        "active": component.active,
+    }
 
 
 @app.get("/api/categories", response_model=list[str])
@@ -295,7 +371,16 @@ def add_supplier(
     user: User = Depends(require_manager),
 ):
     try:
-        return repositories.create_supplier(db, payload.name)
+        supplier = repositories.create_supplier(db, payload.name)
+        record_change(
+            db,
+            actor=user,
+            action="SUPPLIER_CREATED",
+            entity_type="supplier",
+            entity_id=supplier.id,
+            changes={"name": supplier.name},
+        )
+        return supplier
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except IntegrityError as exc:
@@ -331,7 +416,16 @@ def add_branch(
     user: User = Depends(require_manager),
 ):
     try:
-        return repositories.create_branch(db, payload.name)
+        branch = repositories.create_branch(db, payload.name)
+        record_change(
+            db,
+            actor=user,
+            action="BRANCH_CREATED",
+            entity_type="branch",
+            entity_id=branch.id,
+            changes={"name": branch.name},
+        )
+        return branch
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except IntegrityError as exc:
@@ -411,6 +505,14 @@ def add_component(
         component = repositories.create_component(
             db,
             values,
+        )
+        record_change(
+            db,
+            actor=user,
+            action="COMPONENT_CREATED",
+            entity_type="component",
+            entity_id=component.id,
+            changes={"after": component_snapshot(component)},
         )
         return component
 
@@ -558,6 +660,19 @@ async def upload_component_image(
             except OSError:
                 pass
 
+    record_change(
+        db,
+        actor=user,
+        action="IMAGE_REPLACED" if old_image_url else "IMAGE_ADDED",
+        entity_type="component",
+        entity_id=component.id,
+        changes={
+            "component_name": component.name,
+            "old_image_url": old_image_url,
+            "new_image_url": component.image_url,
+        },
+    )
+
     return {
         "message": "Image uploaded successfully.",
         "component_id": component.id,
@@ -608,6 +723,19 @@ def remove_component_image(
             except OSError:
                 pass
 
+    record_change(
+        db,
+        actor=user,
+        action="IMAGE_REMOVED",
+        entity_type="component",
+        entity_id=component.id,
+        changes={
+            "component_name": component.name,
+            "old_image_url": old_image_url,
+            "new_image_url": None,
+        },
+    )
+
     return {
         "message": "Component image removed successfully.",
         "component_id": component.id,
@@ -642,6 +770,8 @@ def record_stock_movement(
     if not component:
         raise HTTPException(status_code=404, detail="Component not found")
 
+    previous_quantity = component.quantity
+
     if payload.movement_type == "STOCK_IN":
         component.quantity += payload.quantity
 
@@ -667,14 +797,29 @@ def record_stock_movement(
         db.commit()
         db.refresh(movement)
 
-        return movement
-
     except Exception as exc:
         db.rollback()
         raise HTTPException(
             status_code=500,
             detail="Stock movement could not be recorded.",
         ) from exc
+
+    record_change(
+        db,
+        actor=user,
+        action=payload.movement_type,
+        entity_type="component",
+        entity_id=component.id,
+        changes={
+            "component_name": component.name,
+            "quantity_before": previous_quantity,
+            "quantity_after": component.quantity,
+            "quantity_changed": payload.quantity,
+            "reason": payload.reason,
+        },
+    )
+
+    return movement
 
 @app.get(
     "/api/inventory/{component_id}/movements",
@@ -706,6 +851,7 @@ def update_component(
     if not component:
         raise HTTPException(status_code=404, detail="Component not found")
 
+    before = component_snapshot(component)
     updates = payload.model_dump(exclude_none=True)
     if "branch" in updates:
         branch = repositories.find_branch_by_name(db, updates["branch"])
@@ -729,6 +875,15 @@ def update_component(
             detail="The component could not be updated due to a database error.",
         ) from exc
 
+    record_change(
+        db,
+        actor=user,
+        action="COMPONENT_UPDATED",
+        entity_type="component",
+        entity_id=component.id,
+        changes={"before": before, "after": component_snapshot(component)},
+    )
+
     return component_response_data(component, user)
 
 @app.delete("/api/inventory/{component_id}")
@@ -736,6 +891,7 @@ def delete_component(component_id: int, db: Session = Depends(get_db), user: Use
     component = repositories.get_active_component(db, component_id)
     if not component:
         raise HTTPException(status_code=404, detail="Component not found")
+    before = component_snapshot(component)
     repositories.deactivate_component(
         db,
         component,
@@ -746,6 +902,15 @@ def delete_component(component_id: int, db: Session = Depends(get_db), user: Use
             component_name=component.name,
             details=f"Deleted SKU {component.sku}",
         ),
+    )
+    after = component_snapshot(component)
+    record_change(
+        db,
+        actor=user,
+        action="COMPONENT_DELETED",
+        entity_type="component",
+        entity_id=component.id,
+        changes={"before": before, "after": after},
     )
     return {"status": "deleted", "component_id": component.id}
 
@@ -1194,7 +1359,7 @@ def create_purchase_order(
         db.commit()
         db.refresh(order)
 
-        return {
+        response = {
             "id": order.id,
             "order_number": order.order_number,
             "supplier_id": order.supplier_id,
@@ -1210,6 +1375,27 @@ def create_purchase_order(
             status_code=500,
             detail="Purchase order creation failed",
         ) from exc
+
+    record_change(
+        db,
+        actor=user,
+        action="PURCHASE_ORDER_CREATED",
+        entity_type="purchase_order",
+        entity_id=order.id,
+        changes={
+            "order_number": order.order_number,
+            "supplier": supplier.name,
+            "items": [
+                {
+                    "component_id": item.component_id,
+                    "ordered_quantity": item.ordered_quantity,
+                }
+                for item in order.items
+            ],
+            "status": order.status,
+        },
+    )
+    return response
 
 
 @app.get(
@@ -1258,6 +1444,8 @@ def update_purchase_order_status(
             detail="This purchase order can no longer be modified",
         )
 
+    previous_status = order.status
+
     if payload.status == "CANCELLED" and any(
         item.received_quantity > 0 for item in order.items
     ):
@@ -1278,7 +1466,6 @@ def update_purchase_order_status(
         )
         db.commit()
         db.refresh(order)
-        return order
 
     except Exception as exc:
         db.rollback()
@@ -1286,6 +1473,21 @@ def update_purchase_order_status(
             status_code=500,
             detail="Purchase order status update failed",
         ) from exc
+
+    record_change(
+        db,
+        actor=user,
+        action="PURCHASE_ORDER_STATUS_CHANGED",
+        entity_type="purchase_order",
+        entity_id=order.id,
+        changes={
+            "order_number": order.order_number,
+            "status_before": previous_status,
+            "status_after": order.status,
+        },
+    )
+    db.refresh(order)
+    return order
 
 @app.post(
     "/api/purchase-orders/{purchase_order_id}/receive",
@@ -1311,6 +1513,8 @@ def receive_purchase_order(
                 status_code=404,
                 detail="Purchase order not found",
             )
+
+        previous_status = order.status
 
         if order.status in {"DRAFT", "CANCELLED", "RECEIVED"}:
             raise HTTPException(
@@ -1392,12 +1596,27 @@ def receive_purchase_order(
             )
 
         receipts = []
+        received_items = []
 
         # Apply all inventory changes in the same transaction.
         for order_item, component, quantity in validated_items:
+            previous_component_quantity = component.quantity
+            previous_received_quantity = order_item.received_quantity
 
             order_item.received_quantity += quantity
             component.quantity += quantity
+            received_items.append(
+                {
+                    "order_item_id": order_item.id,
+                    "component_id": component.id,
+                    "component_name": component.name,
+                    "received_quantity": quantity,
+                    "component_quantity_before": previous_component_quantity,
+                    "component_quantity_after": component.quantity,
+                    "received_total_before": previous_received_quantity,
+                    "received_total_after": order_item.received_quantity,
+                }
+            )
 
             # Record receiving history with a unique key per order item.
             receipt_key = (
@@ -1444,25 +1663,40 @@ def receive_purchase_order(
         for receipt in receipts:
             db.refresh(receipt)
 
-        return receipts
-
     except HTTPException:
-            db.rollback()
-            raise
+        db.rollback()
+        raise
 
     except IntegrityError as exc:
-            db.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail="This receiving request has already been processed",
-            ) from exc
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This receiving request has already been processed",
+        ) from exc
 
-    except Exception:
-       db.rollback()
-    raise HTTPException(
-        status_code=500,
-        detail="Purchase order receiving failed",
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Purchase order receiving failed",
+        ) from exc
+
+    record_change(
+        db,
+        actor=user,
+        action="PURCHASE_ORDER_RECEIVED",
+        entity_type="purchase_order",
+        entity_id=order.id,
+        changes={
+            "order_number": order.order_number,
+            "status_before": previous_status,
+            "status_after": order.status,
+            "received_items": received_items,
+        },
     )
+    for receipt in receipts:
+        db.refresh(receipt)
+    return receipts
 
 
 @app.get(

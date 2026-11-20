@@ -1,6 +1,13 @@
 import os
+from pathlib import Path
 
 DATABASE_URL = os.getenv("EIMS_DATABASE_URL", "sqlite:///./eims.db")
+CHANGE_LOG_CSV_PATH = Path(
+    os.getenv(
+        "EIMS_CHANGE_LOG_CSV",
+        str(Path(__file__).resolve().parent.parent / "change_history.csv"),
+    )
+)
 SECRET_KEY = os.getenv("EIMS_SECRET_KEY", "sprint1-development-secret-change-me")
 ACCESS_TOKEN_MINUTES = int(os.getenv("EIMS_ACCESS_TOKEN_MINUTES", "30"))
 SESSION_IDLE_TIMEOUT_MINUTES = int(

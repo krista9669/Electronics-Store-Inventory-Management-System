@@ -149,6 +149,7 @@ Incomplete or unavailable monitoring data is handled explicitly rather than pres
 - Role-based restrictions.
 - HTTPS enforcement and TLS configuration support.
 - Audit logging for supported operations.
+- Change history with the acting user, UTC timestamp, action, and before/after details stored in the configured database and `change_history.csv`.
 - Persistent user action logs.
 - Security-focused automated tests.
 

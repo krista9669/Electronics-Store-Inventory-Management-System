@@ -134,6 +134,21 @@ def initialize_database() -> None:
                 text("ALTER TABLE users ADD COLUMN last_activity DATETIME")
             )
 
+    if "failed_login_attempts" not in columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "ALTER TABLE users "
+                    "ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+
+    if "locked_until" not in columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text("ALTER TABLE users ADD COLUMN locked_until DATETIME")
+            )
+
     db = SessionLocal()
     try:
         default_branch = db.query(Branch).filter_by(

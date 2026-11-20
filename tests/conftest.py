@@ -13,6 +13,7 @@ from app.models import (
     AuditLog,
     AvailabilityCheck,
     Branch,
+    ChangeLog,
     Component,
     DowntimeIncident,
     MaintenanceWindow,
@@ -38,6 +39,7 @@ def clean_db():
 
     db.execute(delete(StockMovement))
     db.execute(delete(AvailabilityCheck))
+    db.execute(delete(ChangeLog))
     db.execute(delete(DowntimeIncident))
     db.execute(delete(MaintenanceWindow))
     db.execute(delete(Supplier))
@@ -58,6 +60,17 @@ def clean_db():
 @pytest.fixture
 def client():
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def isolate_change_log_csv(tmp_path, monkeypatch):
+    csv_path = tmp_path / "change_history.csv"
+    monkeypatch.setattr(
+        "app.change_log.CHANGE_LOG_CSV_PATH",
+        csv_path,
+    )
+    return csv_path
+
 
 @pytest.fixture
 def admin_token(client):
