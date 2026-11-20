@@ -1,10 +1,12 @@
 # Electronics Store Inventory Management System (EIMS)
 
-**Team 9 | Software Engineering Project | PES University**
+**Individual continuation by Krishitha Kankanala | Originally a Team 9 Software Engineering Project | PES University**
 
 **Application Version:** `1.1.0`
 
-EIMS is a web-based Electronics Store Inventory Management System designed to simplify and streamline inventory operations for electronics retail businesses.
+EIMS is a web-based Electronics Store Inventory Management System designed to simplify and streamline inventory operations for electronics retail businesses. It was originally developed and submitted as a collaborative Team 9 project.
+
+Following the group submission, I, Krishitha Kankanala, am continuing and maintaining the project independently in this repository. This continuation builds on the original team project; it does not claim sole authorship of the original submission. Post-submission updates are recorded in [POST_SUBMISSION_CHANGELOG.md](./POST_SUBMISSION_CHANGELOG.md).
 
 The application provides centralized inventory management, supplier and branch management, purchase order processing, stock movement tracking, reporting, authentication, role-based access control, and audit logging.
 
@@ -12,14 +14,11 @@ Built using **Python, FastAPI, SQLAlchemy, SQLite/PostgreSQL, HTML, CSS, and Jav
 
 ---
 
-## 1. Team Members
+## 1. Project Origin and Current Maintainer
 
-| No. | Team Member | University ID | GitHub |
-|---|---|---|---|
-| 1 | Krishitha Kankanala | PES2UG24CS234 | [@krista9669](https://github.com/krista9669) |
-| 2 | Jayashree D | PES2UG24CS203 | [@Jayashree-D-CSE](https://github.com/Jayashree-D-CSE) |
-| 3 | Hemavathi E | PES2UG24CS193 | [@Hema3156](https://github.com/Hema3156) |
-| 4 | Karan Maheshwari | PES2UG24CS216 | [@Progamer24](https://github.com/Progamer24) |
+The original EIMS submission was developed collaboratively by **Team 9** for the Software Engineering project at PES University.
+
+The current post-submission continuation is maintained individually by **Krishitha Kankanala** ([GitHub](https://github.com/krista9669)). New features, fixes, and documentation updates in this repository belong to this continuation; the original group-project work remains attributed to Team 9.
 
 ---
 
@@ -48,6 +47,7 @@ The primary objectives of EIMS are to:
 - Super Admin account provisioning and account management.
 - Restricted inventory operations according to assigned permissions.
 - Token-based authentication and session handling.
+- Lock accounts for 14 hours after three consecutive failed password attempts.
 - Authorization checks for protected API endpoints.
 
 ### 3.2 Inventory Management
@@ -313,7 +313,7 @@ The CI workflow installs project dependencies and executes the Pytest test suite
 
 **Latest recorded CI status:** Successful.
 
-[View GitHub Actions](https://github.com/ElectronicsStore-ManagementSystem/Team-9-Electronics-Store-Inventory-Management-System/actions)
+[View GitHub Actions](https://github.com/krista9669/Electronics-Store-Inventory-Management-System/actions)
 
 ---
 
@@ -328,9 +328,9 @@ The CI workflow installs project dependencies and executes the Pytest test suite
 ### Step 1: Clone the Repository
 
 ```bash
-git clone https://github.com/ElectronicsStore-ManagementSystem/Team-9-Electronics-Store-Inventory-Management-System.git
+git clone https://github.com/krista9669/Electronics-Store-Inventory-Management-System.git
 
-cd Team-9-Electronics-Store-Inventory-Management-System
+cd Electronics-Store-Inventory-Management-System
 ```
 
 ### Step 2: Create a Virtual Environment
@@ -641,9 +641,9 @@ The project was developed incrementally through two development sprints.
 
 ## 14. Git and Collaboration Workflow
 
-The project uses GitHub for source-code management, issue tracking, pull requests, and team collaboration.
+The original Team 9 project used GitHub for group collaboration. This post-submission continuation is maintained individually by Krishitha Kankanala in her personal repository.
 
-The `main` branch serves as the integration branch.
+The `main` branch is the integration branch for this continuation.
 
 ### Development Workflow
 
@@ -689,12 +689,13 @@ ci: configure GitHub Actions workflow
 The repository is organized into application source code, tests, documentation, configuration, and supporting assets.
 
 ```text
-Team-9-Electronics-Store-Inventory-Management-System/
+Electronics-Store-Inventory-Management-System/
 │
 ├── app/
 │   ├── monitoring/
 │   ├── __init__.py
 │   ├── bootstrap.py
+│   ├── change_log.py
 │   ├── config.py
 │   ├── db.py
 │   ├── main.py
@@ -746,6 +747,8 @@ Team-9-Electronics-Store-Inventory-Management-System/
 │       └── ci.yml
 │
 ├── uploads/
+├── POST_SUBMISSION_CHANGELOG.md
+├── change_history.csv
 ├── T9_Sprint1_Video.mp4
 ├── T9_Sprint2_Video.mp4
 ├── requirements.txt
@@ -773,10 +776,11 @@ Potential future enhancements include:
 ## 17. Project Information
 
 **Project:** Electronics Store Inventory Management System (EIMS)  
-**Team:** Team 9  
-**Institution:** PES University  
-**Application Version:** 1.1.0  
+- **Original project:** Team 9 Software Engineering group project
+- **Current continuation and maintainer:** Krishitha Kankanala
+- **Institution:** PES University
+- **Application version:** 1.1.0
 
-**Repository:** [Team-9-Electronics-Store-Inventory-Management-System](https://github.com/ElectronicsStore-ManagementSystem/Team-9-Electronics-Store-Inventory-Management-System)
+**Personal continuation repository:** [Electronics-Store-Inventory-Management-System](https://github.com/krista9669/Electronics-Store-Inventory-Management-System)
 
-Developed collaboratively by Team 9 as part of the Software Engineering academic project.
+The original application was developed collaboratively by Team 9. This repository documents and hosts Krishitha's individual continuation and post-submission updates.
