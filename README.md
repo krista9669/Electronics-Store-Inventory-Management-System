@@ -2,7 +2,7 @@
 
 **Individual continuation by Krishitha Kankanala | Originally a Team 9 Software Engineering Project | PES University**
 
-**Application Version:** `1.1.0`
+**Application Version:** `2.0.0`
 
 EIMS is a web-based Electronics Store Inventory Management System designed to simplify and streamline inventory operations for electronics retail businesses. It was originally developed and submitted as a collaborative Team 9 project.
 
