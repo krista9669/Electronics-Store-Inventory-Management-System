@@ -35,7 +35,7 @@
     </header>
 
     <!-- Login -->
-    <section id="login-card" class="card">
+    <section id="login-card" class="card hidden">
       <h2>Sign in</h2>
       <p>Log in to access the inventory dashboard.</p>
 
@@ -68,7 +68,27 @@
 
     <!-- Inventory application -->
     <section id="app" class="hidden">
+      <nav id="app-navigation" class="app-navigation" aria-label="Main navigation">
+        <a href="/dashboard" data-page-link="dashboard">Overview</a>
+        <a href="/inventory" data-page-link="inventory">Inventory</a>
+        <a href="/purchase-orders" data-page-link="purchase-orders">Purchase orders</a>
+        <a href="/reports" data-page-link="reports" class="admin-navigation-link">Reports</a>
+        <a href="/activity" data-page-link="activity" class="manager-navigation-link">Activity logs</a>
+      </nav>
+      <button
+        id="inventory-help-trigger"
+        class="floating-help-trigger hidden"
+        type="button"
+        aria-label="Open help for the current page"
+        title="Need help?"
+        aria-haspopup="dialog"
+        aria-controls="inventory-help-dialog"
+      >
+        <span class="inventory-help-icon" aria-hidden="true">?</span>
+        <span>Need help?</span>
+      </button>
 
+      <section class="app-page" data-app-page="inventory">
       <!-- Inventory heading -->
       <section id="inventory-section" class="inventory-section">
         <div class="page-heading">
@@ -85,22 +105,24 @@
 
         <div class="inventory-controls">
           <div class="search-row">
-            <div class="search-box">
-              <span class="search-icon" aria-hidden="true"></span>
-              <input
-                id="search"
-                type="search"
-                placeholder="Search by name, SKU, or category"
-                aria-label="Search inventory"
-                aria-describedby="search-help"
-                aria-controls="search-results-list"
-                aria-expanded="false"
-                autocomplete="off"
-              >
-              <span id="search-help" class="sr-only">Results update as you type. Press Enter to search now.</span>
+            <div class="search-control">
+              <div class="search-box">
+                <span class="search-icon" aria-hidden="true"></span>
+                <input
+                  id="search"
+                  type="search"
+                  placeholder="Search name, SKU, or category (e.g. ESP32)"
+                  aria-label="Search inventory"
+                  aria-describedby="search-help"
+                  aria-controls="search-results-list"
+                  aria-expanded="false"
+                  autocomplete="off"
+                >
+                <span id="search-help" class="sr-only">Search by component name, SKU, or category. Examples: ESP32 Dev Board, EIMS-00002, or Microcontroller.</span>
+              </div>
               <section id="search-results" class="search-results hidden" aria-label="Search suggestions">
                 <p id="search-results-status" class="search-results-status" role="status" aria-live="polite"></p>
-                <div id="search-results-list" class="search-results-list" role="listbox" aria-label="Matching components"></div>
+                <div id="search-results-list" class="search-results-list" role="listbox" aria-label="Item suggestions"></div>
               </section>
             </div>
 
@@ -189,19 +211,6 @@
         </div>
       </section>
 
-      <aside class="quick-start" aria-labelledby="quick-start-title">
-        <div>
-          <p class="eyebrow">QUICK START</p>
-          <h2 id="quick-start-title">New to the inventory workspace?</h2>
-          <p>Search, review or add a component in three simple steps.</p>
-        </div>
-        <ol>
-          <li><strong>Find it:</strong> type a name, SKU or category above.</li>
-          <li><strong>Review it:</strong> select a component name to see details.</li>
-          <li id="quick-start-add-step"><strong>Add it:</strong> choose <strong>Add component</strong> and complete the form.</li>
-        </ol>
-      </aside>
-
       <section id="low-stock-alert" class="low-stock-alert hidden" aria-labelledby="low-stock-alert-title" role="alert">
         <div class="alert-icon" aria-hidden="true">!</div>
         <div class="alert-copy">
@@ -212,20 +221,7 @@
         <button id="view-low-stock" class="secondary-button" type="button">View low-stock items</button>
       </section>
 
-      <!-- Dashboard statistics -->
-      <section id="stats" class="stats" aria-label="Inventory statistics">
-      </section>
-
-      <section class="recent-components" aria-labelledby="recent-components-title">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">ACTIVITY</p>
-            <h2 id="recent-components-title">Recently added</h2>
-          </div>
-          <span class="section-hint">Latest inventory additions</span>
-        </div>
-        <div id="recent-components-list" class="recent-components-list" aria-live="polite"></div>
-      </section>
+      <section id="stats" class="stats" aria-label="Inventory statistics"></section>
 
       <section class="dashboard-charts" aria-labelledby="dashboard-charts-title">
         <div class="section-heading">
@@ -233,7 +229,7 @@
             <p class="eyebrow">INSIGHTS</p>
             <h2 id="dashboard-charts-title">Inventory charts</h2>
           </div>
-          <span class="section-hint">Updated with the dashboard</span>
+          <span class="section-hint">Updated with the inventory</span>
         </div>
         <div class="chart-grid">
           <article class="chart-card">
@@ -249,9 +245,83 @@
         </div>
       </section>
 
+      </section>
+
+      <section class="app-page" data-app-page="dashboard">
+        <div class="page-heading workspace-page-heading">
+          <div>
+            <p class="eyebrow">EIMS</p>
+            <h1>Overview</h1>
+          </div>
+        </div>
+
+        <section class="overview-booklet" aria-labelledby="overview-booklet-title">
+          <div class="overview-booklet-cover">
+            <p class="eyebrow">YOUR WORKSPACE GUIDE</p>
+            <h2 id="overview-booklet-title">Run your electronics inventory with clarity.</h2>
+            <p>EIMS brings your catalog, stock across branches, suppliers, purchase orders, and reporting into one organized workspace. Follow components from their first entry through replenishment, record deliveries as they arrive, and keep a clear history of important changes.</p>
+            <button id="start-site-tour" class="overview-tour-trigger" type="button">
+              Take a tour of the website
+              <span aria-hidden="true">→</span>
+            </button>
+          </div>
+          <div class="overview-booklet-chapters">
+            <article class="overview-booklet-chapter">
+              <span class="overview-booklet-number">01 · INVENTORY</span>
+              <h3>See stock clearly</h3>
+              <p>Search by component name, SKU, or category, then filter by item category, supplier, branch, or stock status. Each record brings together on-hand quantity, reorder level, supplier, branch, and pricing so you can spot low stock and find the item that needs attention.</p>
+            </article>
+            <article class="overview-booklet-chapter">
+              <span class="overview-booklet-number">02 · PURCHASE ORDERS</span>
+              <h3>Manage replenishment</h3>
+              <p>Create an order for a supplier and add the components and quantities you need. Track its status, record partial or complete deliveries, and review receipt history; quantities received are added back into inventory.</p>
+            </article>
+            <article class="overview-booklet-chapter">
+              <span class="overview-booklet-number">03 · REPORTS</span>
+              <h3>Turn stock data into decisions</h3>
+              <p>Use the availability report to find items that are in stock, running low, or out. Filter by status and export PDF, Excel, or CSV files for sharing and record keeping. Recent Activity and Activity Logs help you follow important changes.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="recent-activity" aria-labelledby="recent-activity-title">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">ACTIVITY</p>
+              <h2 id="recent-activity-title">Recent activity</h2>
+            </div>
+            <span class="section-hint">Latest updates across inventory, suppliers, and orders</span>
+          </div>
+          <p id="recent-activity-feedback" class="recent-activity-feedback" role="status" aria-live="polite"></p>
+          <div id="recent-activity-list" class="recent-activity-list" aria-live="polite"></div>
+        </section>
+
+        <section class="workspace-shortcuts" aria-label="Workspace pages">
+          <a class="workspace-shortcut" href="/inventory">
+            <strong>Inventory</strong>
+            <span>Search, filter, and update components</span>
+          </a>
+          <a class="workspace-shortcut" href="/purchase-orders">
+            <strong>Purchase orders</strong>
+            <span>Create orders and receive stock</span>
+          </a>
+          <a class="workspace-shortcut admin-navigation-link" href="/reports">
+            <strong>Reports</strong>
+            <span>Export stock availability</span>
+          </a>
+          <a class="workspace-shortcut manager-navigation-link" href="/activity">
+            <strong>Activity logs</strong>
+            <span>Review inventory and user activity</span>
+          </a>
+        </section>
+      </section>
+
+      <section class="app-page" data-app-page="inventory">
       <p id="add-feedback" class="form-feedback hidden" role="status" aria-live="polite"></p>
+      </section>
 
       <!-- Availability report and exports -->
+      <section class="app-page" data-app-page="reports">
       <section id="availability-report" class="table-card availability-report" aria-labelledby="availability-report-title">
         <div class="table-heading">
           <div>
@@ -285,12 +355,24 @@
         </div>
 
         <p id="report-feedback" class="section-hint" role="status" aria-live="polite"></p>
+        <div class="table-container report-results">
+          <table>
+            <thead>
+              <tr><th>SKU</th><th>Component</th><th>Category</th><th>Quantity</th><th>Status</th></tr>
+            </thead>
+            <tbody id="availability-report-list">
+              <tr><td colspan="5">Loading report...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
       </section>
 
       <!-- Inventory table -->
 
       <!-- Inventory table -->
-      <section class="table-card">
+      <section class="app-page" data-app-page="inventory">
+      <section id="inventory-list-card" class="table-card">
         <div class="table-heading">
           <div>
             <h2>Components</h2>
@@ -324,10 +406,12 @@
           </table>
         </div>
       </section>
+      </section>
 
+      <section class="app-page" data-app-page="purchase-orders">
       <section
         id="purchase-orders-section"
-        class="purchase-orders-section table-card hidden"
+        class="purchase-orders-section table-card"
         aria-labelledby="purchase-orders-title"
       >
         <div class="table-heading">
@@ -353,6 +437,101 @@
           <p class="empty-state">Loading purchase orders...</p>
         </div>
       </section>
+      </section>
+
+      <section class="app-page" data-app-page="activity">
+        <div class="page-heading workspace-page-heading">
+          <div>
+            <p class="eyebrow">AUDIT TRAIL</p>
+            <h1>Activity logs</h1>
+            <p>Review recorded inventory and account activity.</p>
+          </div>
+          <button id="refresh-activity" class="secondary-button" type="button">Refresh logs</button>
+        </div>
+        <p id="activity-feedback" class="section-hint" role="status" aria-live="polite"></p>
+        <section class="table-card activity-card" aria-labelledby="audit-log-title">
+          <div class="table-heading">
+            <div>
+              <h2 id="audit-log-title">Operational change history</h2>
+              <p>Recent inventory, order, and catalog changes.</p>
+            </div>
+          </div>
+          <div class="table-container">
+            <table>
+              <thead>
+                <tr><th>When</th><th>Actor</th><th>Action</th><th>Record</th><th>Details</th></tr>
+              </thead>
+              <tbody id="audit-log-list"></tbody>
+            </table>
+          </div>
+        </section>
+        <section id="user-action-log-card" class="table-card activity-card hidden" aria-labelledby="user-action-log-title">
+          <div class="table-heading">
+            <div>
+              <h2 id="user-action-log-title">User action log</h2>
+              <p>Sign-ins and account management activity.</p>
+            </div>
+          </div>
+          <div class="table-container">
+            <table>
+              <thead>
+                <tr><th>When</th><th>User</th><th>Action</th><th>Resource</th><th>Details</th></tr>
+              </thead>
+              <tbody id="user-action-log-list"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <svg
+        id="site-tour-backdrop"
+        class="site-tour-backdrop hidden"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <rect width="100%" height="100%" fill="transparent" pointer-events="all"></rect>
+        <path
+          id="site-tour-shade"
+          fill="rgba(12, 20, 37, 0.66)"
+          fill-rule="evenodd"
+        ></path>
+      </svg>
+      <aside
+        id="site-tour"
+        class="site-tour hidden"
+        role="region"
+        aria-labelledby="site-tour-title"
+        aria-live="polite"
+      >
+        <div class="site-tour-header">
+          <span class="site-tour-kicker">GUIDED TOUR</span>
+          <button
+            id="close-site-tour"
+            class="site-tour-close"
+            type="button"
+            aria-label="End tour and return to Overview"
+            title="End tour"
+          >
+            &times;
+          </button>
+        </div>
+        <progress id="site-tour-progress" class="site-tour-progress" value="1" max="1">
+          Tour progress
+        </progress>
+        <div class="site-tour-meta">
+          <p id="site-tour-page" class="site-tour-page"></p>
+          <span id="site-tour-count" class="site-tour-count"></span>
+        </div>
+        <h2 id="site-tour-title" tabindex="-1"></h2>
+        <p id="site-tour-description"></p>
+        <div class="site-tour-actions">
+          <button id="site-tour-skip" class="site-tour-skip" type="button">Skip tour</button>
+          <div class="site-tour-navigation">
+            <button id="site-tour-previous" class="secondary-button" type="button">Previous</button>
+            <button id="site-tour-next" class="site-tour-next" type="button">Next</button>
+          </div>
+        </div>
+      </aside>
 
       <dialog
         id="purchase-order-dialog"
@@ -399,6 +578,52 @@
           </button>
         </div>
         <div id="component-details" class="component-details" aria-live="polite"></div>
+      </dialog>
+
+      <dialog
+        id="inventory-help-dialog"
+        class="component-dialog inventory-help-dialog"
+        aria-labelledby="inventory-help-title"
+        aria-describedby="inventory-help-description"
+      >
+        <div class="dialog-heading">
+          <div>
+            <p id="inventory-help-eyebrow" class="eyebrow">INVENTORY GUIDE</p>
+            <h2 id="inventory-help-title">Learn how to use the inventory</h2>
+            <p id="inventory-help-description">Four simple steps, with examples.</p>
+          </div>
+          <button
+            id="close-inventory-help"
+            class="secondary-button dialog-close"
+            type="button"
+            aria-label="Close help dialog"
+          >
+            &times;
+          </button>
+        </div>
+        <ol id="inventory-help-steps" class="inventory-help-steps">
+          <li>
+            <strong>Find items</strong>
+            <span>Try ESP32 Dev Board (name), EIMS-00002 (SKU), or Microcontroller (category).</span>
+          </li>
+          <li class="manager-navigation-link">
+            <strong>Set up</strong>
+            <span>Add supplier CircuitHub and choose Main Branch.</span>
+          </li>
+          <li class="manager-navigation-link">
+            <strong>Update stock</strong>
+            <span>Add 10 ESP32 boards, or record 2 sold for a customer order.</span>
+          </li>
+          <li class="manager-navigation-link">
+            <strong>Reorder</strong>
+            <span>Order 5 boards, then record what arrives.</span>
+          </li>
+        </ol>
+        <p class="inventory-help-reminder">Need help later? Click the floating Need help? button.</p>
+        <p class="inventory-help-note staff-only-step">Staff have read-only access. Ask a Manager to add items or make stock changes.</p>
+        <div class="form-actions">
+          <button id="done-inventory-help" type="button">Got it</button>
+        </div>
       </dialog>
    
       
@@ -647,6 +872,7 @@
 
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/api.js"></script>
+  <script src="/static/app.js?v=smooth-auth-20261221"></script>
 </body>
 </html>

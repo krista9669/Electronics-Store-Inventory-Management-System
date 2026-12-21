@@ -2,7 +2,6 @@ import csv
 import io
 
 from openpyxl import load_workbook
-from fastapi.testclient import TestClient
 
 
 def auth(token):

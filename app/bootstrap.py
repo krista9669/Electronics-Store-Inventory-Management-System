@@ -2,19 +2,12 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
 from .db import Base, SessionLocal, engine
-from .models import (
-    AvailabilityCheck,
-    Branch,
-    Component,
-    DowntimeIncident,
-    MaintenanceWindow,
-    Supplier,
-    UserActionLog,
-    User,
-)
-from .config import SUPER_ADMIN_PASSWORD, SUPER_ADMIN_USERNAME
+from .models import Branch, Component, Supplier, User
+from .config import SEED_DEMO_DATA
 from .repositories import find_user_by_username, insert_seed_records
 from .security import hash_password
+
+
 def seed_demo_data() -> None:
     db = SessionLocal()
     try:
@@ -24,18 +17,15 @@ def seed_demo_data() -> None:
             db.add(Branch(name="Main Branch", normalized_name="main branch"))
             db.commit()
 
-        if find_user_by_username(db, SUPER_ADMIN_USERNAME) is None:
-            db.add(
-                User(
-                    username=SUPER_ADMIN_USERNAME,
-                    password_hash=hash_password(SUPER_ADMIN_PASSWORD),
-                    role="SUPER_ADMIN",
-                )
-            )
+        legacy_super_admin = find_user_by_username(db, "eims-admin")
+        if legacy_super_admin and legacy_super_admin.active:
+            legacy_super_admin.active = False
             db.commit()
 
         if find_user_by_username(db, "admin"):
             _sync_component_suppliers(db)
+            return
+        if not SEED_DEMO_DATA:
             return
         users = [
             User(

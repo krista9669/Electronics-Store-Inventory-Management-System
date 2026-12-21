@@ -1,0 +1,17 @@
+services:
+  eims:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      EIMS_DATABASE_URL: sqlite:////app/data/eims.db
+    volumes:
+      - eims-data:/app/data
+      - eims-uploads:/app/uploads/components
+    restart: unless-stopped
+
+volumes:
+  eims-data:
+  eims-uploads:

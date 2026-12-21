@@ -8,6 +8,28 @@ from app.db import SessionLocal
 from app.models import User
 
 
+def test_demo_super_admin_is_not_seeded_and_legacy_account_is_deactivated():
+    from app.bootstrap import seed_demo_data
+    from app.security import hash_password
+
+    with SessionLocal() as db:
+        assert db.query(User).filter_by(username="eims-admin").first() is None
+        db.add(
+            User(
+                username="eims-admin",
+                password_hash=hash_password("legacy-password"),
+                role="SUPER_ADMIN",
+            )
+        )
+        db.commit()
+
+    seed_demo_data()
+
+    with SessionLocal() as db:
+        legacy_account = db.query(User).filter_by(username="eims-admin").one()
+        assert not legacy_account.active
+
+
 def auth(token):
     return {"Authorization": f"Bearer {token}"}
 
@@ -132,6 +154,18 @@ def test_login_locks_account_after_three_failures_for_fourteen_hours(client):
 
 
 def test_super_admin_can_create_accounts_and_view_user_action_logs(client):
+    from app.security import hash_password
+
+    with SessionLocal() as db:
+        db.add(
+            User(
+                username="eims-admin",
+                password_hash=hash_password("Password"),
+                role="SUPER_ADMIN",
+            )
+        )
+        db.commit()
+
     login = client.post(
         "/api/auth/login",
         json={"username": "eims-admin", "password": "Password"},

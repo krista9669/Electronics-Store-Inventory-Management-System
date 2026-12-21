@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 from .models import (
     AuditLog,
     Branch,
+    ChangeLog,
     Component,
     PurchaseOrder,
     PurchaseOrderItem,
@@ -355,6 +356,16 @@ def list_audit_logs(db: Session) -> list[AuditLog]:
             select(AuditLog).order_by(
                 AuditLog.timestamp.desc()
             )
+        )
+    )
+
+
+def list_change_logs(db: Session, limit: int = 250) -> list[ChangeLog]:
+    return list(
+        db.scalars(
+            select(ChangeLog)
+            .order_by(ChangeLog.timestamp.desc(), ChangeLog.id.desc())
+            .limit(limit)
         )
     )
 

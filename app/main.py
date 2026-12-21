@@ -1,9 +1,8 @@
-import csv
 import os
 import logging
+import json
 
 
-from fastapi.responses import FileResponse, Response
 from openpyxl import Workbook
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
@@ -11,14 +10,15 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 from pathlib import Path
 import io
 import uuid
-from datetime import datetime, timedelta, timezone
-from fastapi import Depends, FastAPI, HTTPException, Query, File, UploadFile, Request
+from datetime import datetime, timezone
+from fastapi import Depends, FastAPI, HTTPException, Query, File, UploadFile, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy import text
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy.orm import Session
 from .bootstrap import initialize_database
@@ -27,7 +27,6 @@ from .db import get_db
 from .models import (
     AuditLog,
     AvailabilityCheck,
-    Branch,
     Component,
     DowntimeIncident,
     MaintenanceWindow,
@@ -46,8 +45,6 @@ from .schemas import (
     ComponentResponse,
     ComponentUpdate,
     DashboardResponse,
-    LoginRequest,
-    LoginResponse,
     PurchaseOrderCreate,
     PurchaseOrderReceive,
     PurchaseOrderReceiptResponse,
@@ -57,26 +54,50 @@ from .schemas import (
     StockMovementResponse,
     SupplierCreate,
     SupplierResponse,
-    UserCreate,
-    UserResponse,
 )
 from .security import (
-    LOGIN_LOCKOUT_HOURS,
-    LOGIN_MAX_FAILED_ATTEMPTS,
-    create_access_token,
     get_current_user,
-    hash_password,
     require_admin,
     require_manager,
     require_super_admin,
-    verify_password,
 )
 from .services import stock_status, validate_search
-from .config import ENFORCE_HTTPS
+from .config import (
+    CORS_ALLOWED_ORIGINS,
+    ENFORCE_HTTPS,
+)
 from . import repositories
+from .routers.auth import router as auth_router
 
 app = FastAPI(title="EIMS API", version="1.1.0")
+app.include_router(auth_router)
 logger = logging.getLogger(__name__)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.url.path in {"/docs", "/redoc", "/docs/oauth2-redirect"}:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "img-src 'self' data: https://fastapi.tiangolo.com; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "frame-ancestors 'none'"
+        )
+    else:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "img-src 'self' data: blob:; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com data:; "
+            "script-src 'self'; "
+            "frame-ancestors 'none'"
+        )
+    return response
 
 _ERROR_CODES = {
     400: "BAD_REQUEST",
@@ -159,7 +180,13 @@ async def unexpected_exception_handler(request: Request, exc: Exception):
 
 if ENFORCE_HTTPS:
     app.add_middleware(HTTPSRedirectMiddleware)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -192,126 +219,23 @@ def home():
 def health():
     return {"status": "ok", "service": "eims-api"}
 
-@app.post("/api/auth/login", response_model=LoginResponse)
-def login(payload: LoginRequest, db: Session = Depends(get_db)):
-    user = repositories.find_user_by_username(db, payload.username.strip())
-    now = datetime.now(timezone.utc)
-    lockout_detail = (
-        "Account locked after too many failed login attempts. "
-        f"The {LOGIN_LOCKOUT_HOURS}-hour lockout period must expire "
-        "before another login."
-    )
 
-    if user and user.active and user.locked_until is not None:
-        locked_until = user.locked_until
-        if locked_until.tzinfo is None:
-            locked_until = locked_until.replace(tzinfo=timezone.utc)
-
-        if now < locked_until:
-            repositories.create_user_action_log(
-                db,
-                user=None,
-                action="LOGIN_FAILED",
-                resource="/api/auth/login",
-                details="Invalid credentials",
-            )
-            raise HTTPException(
-                status_code=401,
-                detail=lockout_detail,
-            )
-
-        user.failed_login_attempts = 0
-        user.locked_until = None
-
-    if (
-        not user
-        or not user.active
-        or not verify_password(payload.password, user.password_hash)
-    ):
-        if user and user.active:
-            user.failed_login_attempts += 1
-            if user.failed_login_attempts >= LOGIN_MAX_FAILED_ATTEMPTS:
-                user.locked_until = now + timedelta(hours=LOGIN_LOCKOUT_HOURS)
-
-        is_locked = (
-            user is not None
-            and user.active
-            and user.locked_until is not None
-        )
-        repositories.create_user_action_log(
-            db,
-            user=None,
-            action="LOGIN_FAILED",
-            resource="/api/auth/login",
-            details="Invalid credentials",
-        )
-        if is_locked:
-            raise HTTPException(
-                status_code=401,
-                detail=lockout_detail,
-            )
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-
-    user.failed_login_attempts = 0
-    user.locked_until = None
-    user.last_activity = now
-    db.commit()
-    repositories.create_user_action_log(
-        db,
-        user=user,
-        action="LOGIN_SUCCESS",
-        resource="/api/auth/login",
-    )
-
-    return LoginResponse(access_token=create_access_token(user), role=user.role)
+@app.get("/dashboard", include_in_schema=False)
+@app.get("/inventory", include_in_schema=False)
+@app.get("/purchase-orders", include_in_schema=False)
+@app.get("/reports", include_in_schema=False)
+@app.get("/activity", include_in_schema=False)
+def frontend_page():
+    return home()
 
 
-@app.post("/api/users", response_model=UserResponse, status_code=201)
-def create_user(
-    payload: UserCreate,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_super_admin),
-):
-    username = payload.username.strip()
-    if repositories.find_user_by_username(db, username):
-        raise HTTPException(status_code=409, detail="Username already exists")
-
-    account = User(
-        username=username,
-        password_hash=hash_password(payload.password),
-        role=payload.role,
-    )
-    db.add(account)
-    db.commit()
-    db.refresh(account)
-    repositories.create_user_action_log(
-        db,
-        user=user,
-        action="CREATE_USER",
-        resource=f"/api/users/{account.id}",
-        details=f"Created {account.role} account {account.username}",
-    )
-    record_change(
-        db,
-        actor=user,
-        action="USER_CREATED",
-        entity_type="user",
-        entity_id=account.id,
-        changes={"username": account.username, "role": account.role},
-    )
-    return account
-
-
-@app.get("/api/users", response_model=list[UserResponse])
-def list_users(
-    db: Session = Depends(get_db),
-    user: User = Depends(require_super_admin),
-):
-    return repositories.list_users(db)
-@app.get("/api/me")
-def me(user: User = Depends(get_current_user)):
-    return {"id": user.id, "username": user.username, "role": user.role}
-
+@app.get("/ready")
+def readiness(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+        return {"status": "ready", "database": "ok"}
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Database is unavailable")
 
 def component_response_data(component: Component, user: User) -> dict:
     data = ComponentResponse.model_validate(component).model_dump()
@@ -1284,10 +1208,83 @@ def dashboard(
     )
 
 
+@app.get("/api/dashboard/recent-activity")
+def dashboard_recent_activity(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    action_labels = {
+        "BRANCH_CREATED": "Branch added",
+        "COMPONENT_CREATED": "Component added",
+        "COMPONENT_UPDATED": "Component updated",
+        "COMPONENT_DELETED": "Component removed",
+        "IMAGE_ADDED": "Component image added",
+        "IMAGE_REPLACED": "Component image replaced",
+        "IMAGE_REMOVED": "Component image removed",
+        "PURCHASE_ORDER_CREATED": "Purchase order created",
+        "PURCHASE_ORDER_STATUS_CHANGED": "Purchase order status changed",
+        "PURCHASE_ORDER_RECEIVED": "Delivery recorded",
+        "STOCK_IN": "Stock added",
+        "STOCK_OUT": "Stock removed",
+        "SUPPLIER_CREATED": "Supplier added",
+        "USER_CREATED": "User account created",
+    }
+    activity = []
+    for row in repositories.list_change_logs(db, limit=5):
+        changes = json.loads(row.changes)
+        entity_name = (
+            changes.get("component_name")
+            or changes.get("order_number")
+            or changes.get("name")
+        )
+        if not entity_name and row.entity_type == "component":
+            for snapshot_key in ("after", "before"):
+                snapshot = changes.get(snapshot_key)
+                if isinstance(snapshot, dict) and snapshot.get("name"):
+                    entity_name = snapshot["name"]
+                    break
+
+        entity = str(entity_name) if entity_name else (
+            f"{row.entity_type.replace('_', ' ').title()} #{row.entity_id}"
+        )
+        activity.append({
+            "id": row.id,
+            "timestamp": row.timestamp,
+            "action": action_labels.get(
+                row.action,
+                row.action.replace("_", " ").title(),
+            ),
+            "entity": entity,
+        })
+
+    return activity
+
+
 @app.get("/api/audit-logs")
 def audit_logs(db: Session = Depends(get_db), user: User = Depends(require_manager)):
     rows = repositories.list_audit_logs(db)
     return [{"id": r.id, "user_id": r.user_id, "action": r.action, "component_id": r.component_id, "component_name": r.component_name, "details": r.details, "timestamp": r.timestamp} for r in rows]
+
+
+@app.get("/api/change-logs")
+def change_logs(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_manager),
+):
+    rows = repositories.list_change_logs(db)
+    return [
+        {
+            "id": row.id,
+            "timestamp": row.timestamp,
+            "actor_username": row.actor_username,
+            "actor_role": row.actor_role,
+            "action": row.action,
+            "entity_type": row.entity_type,
+            "entity_id": row.entity_id,
+            "changes": json.loads(row.changes),
+        }
+        for row in rows
+    ]
 
 
 @app.get("/api/user-action-logs")

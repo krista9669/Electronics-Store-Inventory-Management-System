@@ -74,8 +74,12 @@ def isolate_change_log_csv(tmp_path, monkeypatch):
 
 @pytest.fixture
 def admin_token(client):
-    return client.post('/api/auth/login',json={'username':'admin','password':'Admin@12345'}).json()['access_token']
+    response = client.post('/api/auth/login', json={'username':'admin','password':'Admin@12345'})
+    client.cookies.clear()
+    return response.json()['access_token']
 
 @pytest.fixture
 def staff_token(client):
-    return client.post('/api/auth/login',json={'username':'staff','password':'Staff@12345'}).json()['access_token']
+    response = client.post('/api/auth/login', json={'username':'staff','password':'Staff@12345'})
+    client.cookies.clear()
+    return response.json()['access_token']

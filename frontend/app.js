@@ -1,8 +1,492 @@
-let token = localStorage.getItem('eims_token');
-let role = localStorage.getItem('eims_role');
+let authenticated = false;
+let role = null;
 let availableBranches = [];
 
 const $ = id => document.getElementById(id);
+const pageNames = ['dashboard', 'inventory', 'purchase-orders', 'reports', 'activity'];
+let currentPage = location.pathname.slice(1) || 'dashboard';
+if (!pageNames.includes(currentPage)) currentPage = 'dashboard';
+let activityUpdateTimer = null;
+let recentActivityRequestId = 0;
+let activityLogRequestId = 0;
+let activityLogsLoaded = false;
+const siteTourStorageKey = 'eims_site_tour_step';
+let siteTourIndex = null;
+let activeTourTarget = null;
+
+function parseUtcTimestamp(value) {
+  if (typeof value !== 'string') return new Date(value);
+  const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value);
+  return new Date(hasTimezone ? value : `${value}Z`);
+}
+
+function formatDateTime(value) {
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short'
+  }).format(parseUtcTimestamp(value));
+}
+
+function updatePageView() {
+  if (authenticated && currentPage === 'reports' && !['SUPER_ADMIN', 'ADMIN'].includes(role)) {
+    currentPage = 'dashboard';
+    history.replaceState(null, '', '/dashboard');
+  }
+  if (authenticated && currentPage === 'activity' && !['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(role)) {
+    currentPage = 'dashboard';
+    history.replaceState(null, '', '/dashboard');
+  }
+
+  $('inventory-help-trigger').classList.toggle(
+    'hidden',
+    currentPage === 'dashboard' || currentPage === 'activity'
+  );
+
+  document.querySelectorAll('[data-app-page]').forEach(page => {
+    page.classList.toggle('hidden', page.dataset.appPage !== currentPage);
+  });
+  document.querySelectorAll('[data-page-link]').forEach(link => {
+    if (link.dataset.pageLink === currentPage) {
+      link.setAttribute('aria-current', 'page');
+    } else {
+      link.removeAttribute('aria-current');
+    }
+  });
+}
+
+const pageHelpGuides = {
+  inventory: {
+    eyebrow: 'INVENTORY GUIDE',
+    title: 'Find and manage inventory',
+    description: 'Search items, check stock, and keep component records up to date.',
+    steps: [
+      ['Find an item', 'Search by name, SKU, or category. For example: ESP32 Dev Board, EIMS-00002, or Microcontroller.'],
+      ['Check stock', 'Review quantity, reorder level, supplier, branch, and stock status in the table.'],
+      ['Narrow the list', 'Use Filters & sorting to focus on a supplier, branch, category, or stock status.'],
+      ['Update a component', 'Open its details to review it. Managers can edit records and make stock changes.']
+    ]
+  },
+  'purchase-orders': {
+    eyebrow: 'PURCHASE ORDERS GUIDE',
+    title: 'Manage purchase orders',
+    description: 'Create orders, follow deliveries, and record received stock.',
+    steps: [
+      ['Create an order', 'Choose Create purchase order, select a supplier, then add components and quantities.'],
+      ['Track progress', 'Review each order’s supplier, status, dates, and ordered items.'],
+      ['Receive a delivery', 'Expand Receive delivery on an eligible order, enter quantities, then choose Record received stock.'],
+      ['Check history', 'Open receipt history on an order to review previously recorded deliveries.']
+    ]
+  },
+  reports: {
+    eyebrow: 'REPORTS GUIDE',
+    title: 'Review inventory reports',
+    description: 'Filter stock status and export the results for sharing or record keeping.',
+    steps: [
+      ['Choose a stock status', 'Select All components, In stock, Low stock, or Out of stock.'],
+      ['Review the results', 'The table shows each matching item’s SKU, category, quantity, and status.'],
+      ['Export the report', 'Choose Export PDF, Export Excel, or Export CSV.'],
+      ['Change the view', 'Choose a different stock status to refresh the report before exporting.']
+    ]
+  }
+};
+
+function getSiteTourSteps() {
+  const canManage = ['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(role);
+  const steps = [
+    {
+      page: 'dashboard',
+      path: '/dashboard',
+      selector: '.overview-booklet-cover',
+      title: 'Your Overview',
+      description: 'This is the workspace guide. It explains Inventory, Purchase Orders, and Reports, while Recent Activity below shows the latest recorded changes.'
+    },
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '.inventory-section .page-heading',
+      title: 'Inventory at a glance',
+      description: 'The Live inventory indicator shows this is the current stock view. Your role label tells you whether you have read-only access or can manage records.'
+    },
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '#search',
+      title: 'Search the catalog',
+      description: 'Search by component name, SKU, or category. The dropdown suggests matching items; select one to open its details.'
+    },
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '.filter-panel summary',
+      title: 'Filter and sort',
+      description: 'Expand Filters & sorting to narrow by category, supplier, branch, or stock status. Choose a sort field and ascending or descending order; date-added sorting is limited by role.'
+    },
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '.search-actions',
+      title: 'Inventory actions',
+      description: canManage
+        ? 'Clear all resets the search and filters; Refresh reloads the data. Authorized managers and admins can add components and manage suppliers or branches. Purchase orders opens the ordering page.'
+        : 'Clear all resets the search and filters; Refresh reloads the data. Adding components and managing suppliers or branches require manager or admin access. Purchase orders opens the ordering page.'
+    },
+    ...(canManage ? [
+      {
+        page: 'inventory',
+        path: '/inventory',
+        selector: '#add-btn',
+        title: 'Add a component',
+        description: 'The form records a name, category, starting quantity, unit price, supplier, and branch. Its optional reorder level controls when the item is flagged as low stock.'
+      },
+      {
+        page: 'inventory',
+        path: '/inventory',
+        selector: '#supplier-btn',
+        title: 'Supplier catalog',
+        description: 'Add a supplier name here. The supplier list is reused in component records, inventory filters, and purchase orders, so you only need to enter each supplier once.'
+      },
+      {
+        page: 'inventory',
+        path: '/inventory',
+        selector: '#branch-btn',
+        title: 'Branch and stock locations',
+        description: 'Add the branch or area where stock is kept. These locations can be assigned to components and used to filter the inventory table.'
+      }
+    ] : []),
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '#low-stock-alert',
+      fallbackSelector: '#stats',
+      title: 'Low-stock alert',
+      description: 'When an item reaches or drops below its reorder level, this alert lists the affected components and their current versus reorder quantities. View low-stock items filters the catalog to those items.'
+    },
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '#stats',
+      title: 'Inventory summary',
+      description: 'These cards show the total number of components, the total value of stock, and how many items are low. They give you a quick health check before you inspect individual rows.'
+    },
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '.dashboard-charts',
+      title: 'Inventory charts',
+      description: 'Stock by category compares current quantities across categories. Stock added over time shows recorded additions by date, giving you a quick view of inventory movement.'
+    },
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '#inventory-list-card .table-heading',
+      title: 'Component table',
+      description: canManage
+        ? 'The table lists SKU, name, category, quantity, unit price, supplier, branch, reorder level, and stock status. The result count follows your search and filters. Select a name for details; the Action column lets managers and admins delete a record after confirmation.'
+        : 'The table lists SKU, name, category, quantity, unit price, supplier, branch, reorder level, and stock status. The result count follows your search and filters. Select a name for details; inventory is read-only for your role.'
+    },
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '#inventory-list-card .component-link',
+      fallbackSelector: '#inventory-list-card .table-heading',
+      title: 'Component details',
+      description: canManage
+        ? `Selecting a component opens its category, SKU, status, quantity, price, supplier, branch, and reorder level. Attached photos appear here; managers and admins can edit records and upload, replace, or remove PNG, JPEG, or WebP images up to 5 MB.${['SUPER_ADMIN', 'ADMIN'].includes(role) ? ' Admins also see when the record was added.' : ''}`
+        : 'Selecting a component opens its category, SKU, status, quantity, price, supplier, branch, and reorder level. You can view attached photos; editing records and managing images require manager or admin access.'
+    },
+    {
+      page: 'inventory',
+      path: '/inventory',
+      selector: '#inventory-list-card .component-link',
+      fallbackSelector: '#inventory-list-card .table-heading',
+      title: 'Stock movements and history',
+      description: canManage
+        ? 'In component details, managers and admins can record Stock In or Stock Out with a positive whole-number quantity and a reason. The history lists each change with its date, reason, and actor role.'
+        : 'Component details include a newest-first stock movement history with the quantity, date, reason, and actor role. Recording Stock In or Stock Out requires manager or admin access.'
+    },
+    {
+      page: 'purchase-orders',
+      path: '/purchase-orders',
+      selector: '.purchase-orders-section .table-heading',
+      title: 'Purchase orders',
+      description: 'This page tracks replenishment from draft through ordering and delivery. Each order connects a supplier with the components you need to restock.'
+    },
+    {
+      page: 'purchase-orders',
+      path: '/purchase-orders',
+      selector: '.purchase-orders-actions',
+      title: 'Order page controls',
+      description: canManage
+        ? 'Refresh orders reloads the list, and Back to inventory returns to the catalog. Use Create purchase order to start a new order.'
+        : 'Refresh orders reloads the list, and Back to inventory returns to the catalog. Creating and changing orders requires manager or admin access.'
+    },
+    ...(canManage ? [
+      {
+        page: 'purchase-orders',
+        path: '/purchase-orders',
+        selector: '#create-purchase-order-btn',
+        title: 'Build a purchase order',
+        description: 'Choose a supplier, then add one or more component rows. Each row shows a component, its SKU and current stock, plus an ordered quantity; remove extra rows if needed. Submitting creates a draft order.'
+      }
+    ] : []),
+    {
+      page: 'purchase-orders',
+      path: '/purchase-orders',
+      selector: '.purchase-order-card-heading',
+      fallbackSelector: '#purchase-orders-list',
+      title: 'Order summary',
+      description: 'Each order shows its order number, supplier, creation date, and status: draft, ordered, partially received, received, or cancelled. Item lines show received versus ordered quantities and what remains outstanding.'
+    },
+    {
+      page: 'purchase-orders',
+      path: '/purchase-orders',
+      selector: '.purchase-order-item-list',
+      fallbackSelector: '#purchase-orders-list',
+      title: 'Items and quantities',
+      description: 'Each line shows the component and how many units have been received out of the ordered quantity. Outstanding counts show what is still due; completed lines are marked when all units arrive.'
+    },
+    {
+      page: 'purchase-orders',
+      path: '/purchase-orders',
+      selector: '.purchase-order-card-actions',
+      fallbackSelector: '#purchase-orders-list',
+      title: 'Order status actions',
+      description: 'For a draft, managers and admins can mark it as ordered or cancel it. These controls are only shown when the order is in a state where the action is allowed.'
+    },
+    {
+      page: 'purchase-orders',
+      path: '/purchase-orders',
+      selector: '.purchase-order-receive-form',
+      fallbackSelector: '#purchase-orders-list',
+      title: 'Record a delivery',
+      description: 'For eligible orders, managers and admins enter the quantities delivered now; leaving an item at zero skips it. Partial deliveries are supported, and recorded quantities update inventory and the order status.'
+    },
+    {
+      page: 'purchase-orders',
+      path: '/purchase-orders',
+      selector: '.purchase-order-card-actions [data-action="history"]',
+      fallbackSelector: '#purchase-orders-list',
+      title: 'Receipt history',
+      description: 'Open Receipt history to see when each component quantity arrived. If nothing has been received yet, the panel explains that there are no receipts to show.'
+    }
+  ];
+
+  if (['SUPER_ADMIN', 'ADMIN'].includes(role)) {
+    steps.push({
+      page: 'reports',
+      path: '/reports',
+      selector: '#availability-report .table-heading',
+      title: 'Availability report',
+      description: 'This report brings inventory status into one table so you can review which components are in stock, running low, or out.'
+    });
+    steps.push({
+      page: 'reports',
+      path: '/reports',
+      selector: '#report-status',
+      title: 'Filter report results',
+      description: 'Choose All components, In stock, Low stock, or Out of stock. The report table updates to match the selected status.'
+    });
+    steps.push({
+      page: 'reports',
+      path: '/reports',
+      selector: '#export-pdf',
+      fallbackSelector: '.filter-actions',
+      title: 'Export a report',
+      description: 'Export PDF for a print-ready report, Excel for spreadsheet work, or CSV for importing into other tools. Exports use the currently selected stock-status filter.'
+    });
+    steps.push({
+      page: 'reports',
+      path: '/reports',
+      selector: '.report-results thead',
+      title: 'Read the report table',
+      description: 'The result message shows how many components match. Each row lists SKU, component name, category, quantity, and stock status so you can spot items that need replenishment.'
+    });
+  }
+
+  if (['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(role)) {
+    steps.push({
+      page: 'activity',
+      path: '/activity',
+      selector: '.activity-card .table-heading',
+      title: 'Activity logs',
+      description: 'Review timestamped inventory and order changes. Super Admins also have a separate user-action log for account activity.'
+    });
+  }
+
+  return steps;
+}
+
+function findSiteTourTarget(step) {
+  const target = document.querySelector(step.selector);
+  if (target && target.getClientRects().length) return target;
+
+  const fallback = step.fallbackSelector
+    ? document.querySelector(step.fallbackSelector)
+    : null;
+  return fallback && fallback.getClientRects().length ? fallback : null;
+}
+
+function updateSiteTourLayout() {
+  if (siteTourIndex === null || !activeTourTarget) return;
+
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const targetRect = activeTourTarget.getBoundingClientRect();
+  const padding = 10;
+  const left = Math.max(0, targetRect.left - padding);
+  const top = Math.max(0, targetRect.top - padding);
+  const right = Math.min(width, targetRect.right + padding);
+  const bottom = Math.min(height, targetRect.bottom + padding);
+  const backdrop = $('site-tour-backdrop');
+  backdrop.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  backdrop.setAttribute('width', String(width));
+  backdrop.setAttribute('height', String(height));
+  $('site-tour-shade').setAttribute(
+    'd',
+    `M0 0 H${width} V${height} H0 Z M${left} ${top} H${right} V${bottom} H${left} Z`
+  );
+  backdrop.classList.remove('hidden');
+
+  const panel = $('site-tour');
+  const panelRect = panel.getBoundingClientRect();
+  const margin = 16;
+  const gap = 18;
+  const availableBelow = height - targetRect.bottom - margin;
+  const availableAbove = targetRect.top - margin;
+  let panelTop;
+  if (availableBelow >= panelRect.height + gap) {
+    panelTop = targetRect.bottom + gap;
+  } else if (availableAbove >= panelRect.height + gap) {
+    panelTop = targetRect.top - panelRect.height - gap;
+  } else {
+    panelTop = Math.max(margin, height - panelRect.height - margin);
+  }
+
+  const panelLeft = Math.min(
+    Math.max(margin, targetRect.left + targetRect.width / 2 - panelRect.width / 2),
+    Math.max(margin, width - panelRect.width - margin)
+  );
+  panel.style.left = `${panelLeft}px`;
+  panel.style.top = `${panelTop}px`;
+}
+
+function refreshSiteTourTarget() {
+  if (siteTourIndex === null) return;
+  const step = getSiteTourSteps()[siteTourIndex];
+  if (!step || currentPage !== step.page) return;
+
+  const target = findSiteTourTarget(step);
+  if (!target) {
+    throw new Error(`Website tour target not found: ${step.selector}`);
+  }
+  if (activeTourTarget !== target) {
+    if (activeTourTarget) activeTourTarget.classList.remove('tour-highlight');
+    activeTourTarget = target;
+    activeTourTarget.classList.add('tour-highlight');
+  }
+  updateSiteTourLayout();
+}
+
+function closeSiteTour() {
+  if (activeTourTarget) activeTourTarget.classList.remove('tour-highlight');
+  activeTourTarget = null;
+  siteTourIndex = null;
+  sessionStorage.removeItem(siteTourStorageKey);
+  $('site-tour').classList.add('hidden');
+  $('site-tour-backdrop').classList.add('hidden');
+}
+
+function finishSiteTour() {
+  closeSiteTour();
+  if (authenticated && currentPage !== 'dashboard') {
+    window.location.assign('/dashboard');
+  }
+}
+
+function showSiteTourStep(index) {
+  const steps = getSiteTourSteps();
+  if (!Number.isInteger(index) || index < 0 || index >= steps.length) {
+    closeSiteTour();
+    return;
+  }
+
+  const step = steps[index];
+  siteTourIndex = index;
+  sessionStorage.setItem(siteTourStorageKey, String(index));
+
+  if (currentPage !== step.page) {
+    window.location.assign(step.path);
+    return;
+  }
+
+  if (activeTourTarget) activeTourTarget.classList.remove('tour-highlight');
+  activeTourTarget = findSiteTourTarget(step);
+  if (!activeTourTarget) {
+    throw new Error(`Website tour target not found: ${step.selector}`);
+  }
+
+  activeTourTarget.classList.add('tour-highlight');
+  activeTourTarget.scrollIntoView({ block: 'center' });
+  $('site-tour-count').textContent = `Step ${index + 1} of ${steps.length}`;
+  const pageLabels = {
+    dashboard: 'OVERVIEW',
+    inventory: 'INVENTORY',
+    'purchase-orders': 'PURCHASE ORDERS',
+    reports: 'REPORTS',
+    activity: 'ACTIVITY LOGS'
+  };
+  $('site-tour-page').textContent = pageLabels[step.page];
+  $('site-tour-progress').max = steps.length;
+  $('site-tour-progress').value = index + 1;
+  $('site-tour-title').textContent = step.title;
+  $('site-tour-description').textContent = step.description;
+  $('site-tour-previous').disabled = index === 0;
+  $('site-tour-next').textContent = index === steps.length - 1 ? 'Finish tour' : 'Next';
+  $('site-tour').classList.remove('hidden');
+  requestAnimationFrame(updateSiteTourLayout);
+  $('site-tour-title').focus({ preventScroll: true });
+}
+
+function startSiteTour() {
+  const firstStep = getSiteTourSteps().findIndex(step => step.page === 'dashboard');
+  showSiteTourStep(firstStep);
+}
+
+function resumeSiteTour() {
+  const storedIndex = sessionStorage.getItem(siteTourStorageKey);
+  if (storedIndex === null) return;
+
+  const index = Number(storedIndex);
+  if (!Number.isInteger(index)) {
+    closeSiteTour();
+    return;
+  }
+
+  showSiteTourStep(index);
+}
+
+function openCurrentPageHelp() {
+  const guide = pageHelpGuides[currentPage];
+  if (!guide) {
+    throw new Error(`Help content is not configured for "${currentPage}".`);
+  }
+
+  $('inventory-help-eyebrow').textContent = guide.eyebrow;
+  $('inventory-help-title').textContent = guide.title;
+  $('inventory-help-description').textContent = guide.description;
+  $('inventory-help-steps').replaceChildren(
+    ...guide.steps.map(([heading, description]) => {
+      const step = document.createElement('li');
+      const title = document.createElement('strong');
+      const details = document.createElement('span');
+      title.textContent = heading;
+      details.textContent = description;
+      step.append(title, details);
+      return step;
+    })
+  );
+  $('inventory-help-dialog').showModal();
+}
 
 function applyTheme(theme) {
   const isDark = theme === 'dark';
@@ -44,9 +528,7 @@ async function exportAvailabilityReport(format) {
     const response = await fetch(
       `/api/reports/availability/export?${query.toString()}`,
       {
-        headers: token
-          ? { Authorization: `Bearer ${token}` }
-          : {}
+        credentials: 'same-origin'
       }
     );
 
@@ -75,66 +557,241 @@ $('export-pdf').onclick = () => exportAvailabilityReport('pdf');
 $('export-excel').onclick = () => exportAvailabilityReport('excel');
 $('export-csv').onclick = () => exportAvailabilityReport('csv');
 
+async function loadAvailabilityReport() {
+  const query = new URLSearchParams();
+  if ($('report-status').value) {
+    query.set('status', $('report-status').value);
+  }
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  $('availability-report-list').innerHTML =
+    '<tr><td colspan="5">Loading report...</td></tr>';
+
+  try {
+    const components = await api(`/api/reports/availability${suffix}`);
+    $('availability-report-list').innerHTML = components.length
+      ? components.map(component => {
+          const statusLabels = {
+            'in-stock': 'In stock',
+            'low-stock': 'Low stock',
+            'out-of-stock': 'Out of stock'
+          };
+          return `
+            <tr>
+              <td>${escapeHTML(component.sku)}</td>
+              <td>${escapeHTML(component.name)}</td>
+              <td>${escapeHTML(component.category)}</td>
+              <td>${component.quantity}</td>
+              <td>
+                <span class="stock-status status-${escapeHTML(component.status)}">
+                  ${escapeHTML(statusLabels[component.status] || component.status)}
+                </span>
+              </td>
+            </tr>
+          `;
+        }).join('')
+      : '<tr><td colspan="5">No components match this report.</td></tr>';
+    $('report-feedback').textContent = `${components.length} components in this report.`;
+  } catch (error) {
+    $('availability-report-list').innerHTML =
+      '<tr><td colspan="5">Report could not be loaded.</td></tr>';
+    $('report-feedback').textContent = error.message;
+  } finally {
+    refreshSiteTourTarget();
+  }
+}
+
+$('report-status').addEventListener('change', loadAvailabilityReport);
+
+function displayTimestamp(value) {
+  const date = parseUtcTimestamp(value);
+  return Number.isNaN(date.getTime())
+    ? escapeHTML(value || '')
+    : escapeHTML(formatDateTime(value));
+}
+
+async function loadRecentActivity() {
+  if (!authenticated || currentPage !== 'dashboard') return;
+
+  const requestId = ++recentActivityRequestId;
+  const list = $('recent-activity-list');
+  if (list.dataset.loaded !== 'true') {
+    list.innerHTML = '<p class="empty-state">Loading recent activity...</p>';
+  }
+
+  try {
+    const activity = await api('/api/dashboard/recent-activity');
+    if (
+      requestId !== recentActivityRequestId ||
+      !authenticated ||
+      currentPage !== 'dashboard'
+    ) {
+      return;
+    }
+
+    list.dataset.loaded = 'true';
+    $('recent-activity-feedback').textContent = '';
+    list.innerHTML = activity.length
+      ? activity.map(entry => `
+          <article class="recent-activity-entry">
+            <span class="recent-activity-marker" aria-hidden="true"></span>
+            <div class="recent-activity-copy">
+              <strong>${escapeHTML(entry.action)}</strong>
+              <span>${escapeHTML(entry.entity)}</span>
+            </div>
+            <time datetime="${escapeHTML(entry.timestamp)}">
+              ${displayTimestamp(entry.timestamp)}
+            </time>
+          </article>
+        `).join('')
+      : '<p class="empty-state">No recent activity has been recorded yet.</p>';
+  } catch (error) {
+    if (requestId !== recentActivityRequestId || !authenticated) return;
+    console.error('Failed to load dashboard activity:', error);
+    $('recent-activity-feedback').textContent =
+      `Recent activity could not be updated: ${error.message}`;
+    if (list.dataset.loaded !== 'true') {
+      list.innerHTML = '<p class="empty-state">Recent activity could not be loaded.</p>';
+    }
+  }
+}
+
+async function loadActivityLogs() {
+  const requestId = ++activityLogRequestId;
+  if (!activityLogsLoaded) {
+    $('activity-feedback').textContent = 'Loading activity logs...';
+    $('audit-log-list').innerHTML =
+      '<tr><td colspan="4">Loading...</td></tr>';
+  }
+
+  try {
+    const requests = [api('/api/change-logs')];
+    if (role === 'SUPER_ADMIN') requests.push(api('/api/user-action-logs'));
+    const [auditLogs, userLogs] = await Promise.all([
+      requests[0],
+      requests[1] || Promise.resolve([])
+    ]);
+
+    if (
+      requestId !== activityLogRequestId ||
+      !authenticated ||
+      currentPage !== 'activity'
+    ) {
+      return;
+    }
+    activityLogsLoaded = true;
+
+    $('audit-log-list').innerHTML = auditLogs.length
+      ? auditLogs.map(log => `
+          <tr>
+            <td>${displayTimestamp(log.timestamp)}</td>
+            <td>${escapeHTML(log.actor_username)} (${escapeHTML(log.actor_role)})</td>
+            <td>${escapeHTML(log.action)}</td>
+            <td>${escapeHTML(log.entity_type)} #${escapeHTML(log.entity_id)}</td>
+            <td>${escapeHTML(JSON.stringify(log.changes))}</td>
+          </tr>
+        `).join('')
+      : '<tr><td colspan="5">No activity has been recorded yet. Create or update an inventory item to see a change here.</td></tr>';
+
+    if (role === 'SUPER_ADMIN') {
+      $('user-action-log-list').innerHTML = userLogs.length
+        ? userLogs.map(log => `
+            <tr>
+              <td>${displayTimestamp(log.timestamp)}</td>
+              <td>${escapeHTML(log.username)} (${escapeHTML(log.role)})</td>
+              <td>${escapeHTML(log.action)}</td>
+              <td>${escapeHTML(log.resource)}</td>
+              <td>${escapeHTML(log.details)}</td>
+            </tr>
+          `).join('')
+        : '<tr><td colspan="5">No user activity has been recorded.</td></tr>';
+    }
+    $('activity-feedback').textContent = '';
+  } catch (error) {
+    if (requestId !== activityLogRequestId || !authenticated) return;
+    console.error('Failed to refresh activity logs:', error);
+    if (!activityLogsLoaded) {
+      $('audit-log-list').innerHTML =
+        '<tr><td colspan="5">Activity logs could not be loaded.</td></tr>';
+    }
+    $('activity-feedback').textContent = error.message;
+  }
+}
+
+function refreshVisibleActivity() {
+  if (!authenticated || document.hidden) return;
+  if (currentPage === 'dashboard') loadRecentActivity();
+  if (currentPage === 'activity') loadActivityLogs();
+}
+
+function startActivityUpdates() {
+  clearInterval(activityUpdateTimer);
+  activityUpdateTimer = null;
+  if (
+    !authenticated ||
+    !['dashboard', 'activity'].includes(currentPage)
+  ) {
+    return;
+  }
+
+  refreshVisibleActivity();
+  activityUpdateTimer = setInterval(refreshVisibleActivity, 10000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshVisibleActivity();
+});
+
+window.addEventListener('resize', updateSiteTourLayout);
+window.addEventListener('scroll', updateSiteTourLayout, true);
+
+$('refresh-activity').onclick = loadActivityLogs;
+
 
 // ==================== API HELPER =============
 async function api(path, options = {}) {
-  options.headers = {
-    ...(options.headers || {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {})
-  };
-
-  const response = await fetch(path, options);
-
-  if (!response.ok) {
-    let data = {};
-
-    try {
-      data = await response.json();
-    } catch {
-      // Response was not JSON.
+  try {
+    const result = await window.EimsApi.request(path, options);
+    const method = (options.method || 'GET').toUpperCase();
+    if (
+      authenticated &&
+      method !== 'GET' &&
+      !path.startsWith('/api/auth/')
+    ) {
+      refreshVisibleActivity();
     }
-    const errorPayload = data.error || {};
-    const details = errorPayload.details || data.detail;
-    const message = errorPayload.message || (
-      Array.isArray(details)
-        ? details.map(issue => issue.message || issue.msg).join(', ')
-        : details
-    );
-
-    const error = new Error(
-      typeof message === 'string' && message
-        ? message
-        : `HTTP ${response.status}`
-    );
-
-    error.status = response.status;
-    error.code = errorPayload.code;
-    error.details = Array.isArray(details) ? details : [];
-
-    if (response.status === 401 && path !== '/api/auth/login') {
-      token = null;
+    return result;
+  } catch (error) {
+    if (error.status === 401 && path !== '/api/auth/login') {
+      authenticated = false;
       role = null;
-      localStorage.removeItem('eims_token');
-      localStorage.removeItem('eims_role');
+      sessionStorage.removeItem('eims_authenticated_role');
+      closeSiteTour();
       setLoggedIn();
       $('login-error').textContent =
         'Your session has expired. Please log in again.';
     }
-
     throw error;
-
   }
-
-  return response.json();
 }
 
 
 // ==================== LOGIN / LOGOUT =============
 function setLoggedIn() {
-  $('login-card').classList.toggle('hidden', !!token);
-  $('app').classList.toggle('hidden', !token);
-  $('logout').classList.toggle('hidden', !token);
+  $('login-card').classList.toggle('hidden', authenticated);
+  $('app').classList.toggle('hidden', !authenticated);
+  $('logout').classList.toggle('hidden', !authenticated);
   $('availability-report').classList.toggle('hidden', !['SUPER_ADMIN', 'ADMIN'].includes(role));
+  document.querySelectorAll('.admin-navigation-link').forEach(link => {
+    link.classList.toggle('hidden', !['SUPER_ADMIN', 'ADMIN'].includes(role));
+  });
+  document.querySelectorAll('.manager-navigation-link').forEach(link => {
+    link.classList.toggle('hidden', !['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(role));
+  });
+  document.querySelectorAll('.staff-only-step').forEach(step => {
+    step.classList.toggle('hidden', role !== 'STAFF');
+  });
+  $('user-action-log-card').classList.toggle('hidden', role !== 'SUPER_ADMIN');
+  updatePageView();
   const dateSortOption = $('sort-by').querySelector('[data-admin-only]');
   dateSortOption.hidden = !['SUPER_ADMIN', 'ADMIN'].includes(role);
   dateSortOption.disabled = !['SUPER_ADMIN', 'ADMIN'].includes(role);
@@ -166,12 +823,21 @@ function setLoggedIn() {
   $('dashboard-description').textContent = isStaff
     ? 'Review inventory, stock levels, and shop branches. Changes require a manager.'
     : 'Track components and manage stock across shop branches.';
-  $('quick-start-add-step').innerHTML = ['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(role)
-    ? '<strong>Add it:</strong> choose <strong>Add component</strong> and complete the form.'
-    : '<strong>Add it:</strong> ask a manager to add new stock; you can search and review components here.';
-
-  if (token) {
+  startActivityUpdates();
+  if (authenticated) resumeSiteTour();
+  if (
+    authenticated &&
+    currentPage === 'inventory' &&
+    siteTourIndex === null &&
+    sessionStorage.getItem('eims_inventory_help_seen') !== 'true'
+  ) {
+    sessionStorage.setItem('eims_inventory_help_seen', 'true');
+    openCurrentPageHelp();
+  }
+  if (authenticated) {
     refresh();
+    if (currentPage === 'purchase-orders') loadPurchaseOrders();
+    if (currentPage === 'reports') loadAvailabilityReport();
   }
 }
 
@@ -190,12 +856,9 @@ $('login-form').onsubmit = async event => {
       })
     });
 
-    token = data.access_token;
+    authenticated = true;
     role = data.role;
-
-    localStorage.setItem('eims_token', token);
-    localStorage.setItem('eims_role', role);
-
+    sessionStorage.setItem('eims_authenticated_role', role);
     setLoggedIn();
   } catch (error) {
     $('login-error').textContent = error.message;
@@ -203,23 +866,32 @@ $('login-form').onsubmit = async event => {
 };
 
 // Logout
-$('logout').onclick = () => {
-  token = null;
-  role = null;
+$('logout').onclick = async () => {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // The local UI is cleared even if the server-side request fails.
+  }
 
-  localStorage.removeItem('eims_token');
-  localStorage.removeItem('eims_role');
+  closeSiteTour();
+  authenticated = false;
+  role = null;
+  sessionStorage.removeItem('eims_authenticated_role');
 
   $('login-form').reset();
   $('login-error').textContent = '';
   $('inventory').innerHTML = '';
   $('stats').innerHTML = '';
-  $('recent-components-list').innerHTML = '';
+  $('recent-activity-list').replaceChildren();
+  $('recent-activity-list').removeAttribute('data-loaded');
+  $('recent-activity-feedback').textContent = '';
+  recentActivityRequestId += 1;
+  activityLogRequestId += 1;
+  activityLogsLoaded = false;
   $('category-chart').innerHTML = '';
   $('trend-chart').innerHTML = '';
   $('low-stock-alert').classList.add('hidden');
   $('low-stock-alert-items').innerHTML = '';
-  $('purchase-orders-section').classList.add('hidden');
   $('purchase-orders-list').replaceChildren();
   $('purchase-orders-feedback').textContent = '';
   if ($('form-card').open) $('form-card').close();
@@ -234,9 +906,23 @@ $('logout').onclick = () => {
 $('refresh').onclick = refresh;
 let searchTimer;
 let searchRefreshTimer;
+$('search').addEventListener('focus', () => updateSearchView(true));
+$('search').addEventListener('click', () => {
+  if (!searchSuggestionsVisible) updateSearchView(true);
+});
+document.addEventListener('click', event => {
+  if (
+    searchSuggestionsVisible &&
+    event.target instanceof Element &&
+    !event.target.closest('#search, #search-results')
+  ) {
+    updateSearchView(false);
+  }
+});
 $('search-results-list').addEventListener('click', event => {
   const componentButton = event.target.closest('[data-component-id]');
   if (componentButton) {
+    updateSearchView(false);
     showComponentDetails(componentButton.dataset.componentId);
   }
 });
@@ -257,27 +943,35 @@ $('search-results-list').addEventListener('keydown', event => {
   } else if (event.key === 'Escape') {
     event.preventDefault();
     $('search').focus();
+    updateSearchView(false);
   }
 });
 
-function updateSearchView() {
+function updateSearchView(showSuggestions = false) {
   const search = $('search').value.trim();
   const isSearching = search.length > 0;
   $('app').classList.toggle('search-active', isSearching);
-  $('search-results').classList.toggle('hidden', !isSearching);
-  $('search').setAttribute('aria-expanded', String(isSearching));
+  searchSuggestionsVisible = showSuggestions;
+  $('search-results').classList.toggle('hidden', !showSuggestions);
+  $('search').setAttribute('aria-expanded', String(showSuggestions));
 
   if (!isSearching) {
     clearInterval(searchRefreshTimer);
-    $('search-results-status').textContent = '';
-    $('search-results-list').replaceChildren();
+    if (showSuggestions) {
+      renderDefaultSearchSuggestions();
+    } else {
+      $('search-results-status').textContent = '';
+      $('search-results-list').replaceChildren();
+    }
     return;
   }
 
-  $('search-results-status').textContent = 'Searching inventory...';
+  if (showSuggestions) {
+    $('search-results-status').textContent = 'Searching inventory...';
+  }
   clearInterval(searchRefreshTimer);
   searchRefreshTimer = setInterval(() => {
-    if (token && $('search').value.trim()) {
+    if (authenticated && $('search').value.trim()) {
       refresh();
     }
   }, 5000);
@@ -290,12 +984,13 @@ function updateFilterView() {
 }
 
 $('search').oninput = () => {
-  updateSearchView();
+  updateSearchView(true);
   clearTimeout(searchTimer);
   searchTimer = setTimeout(refresh, 300);
 };
 $('search').onkeydown = event => {
   if (event.key === 'ArrowDown') {
+    if (!searchSuggestionsVisible) return;
     const firstSuggestion = $('search-results-list').querySelector(
       '[role="option"]'
     );
@@ -309,8 +1004,11 @@ $('search').onkeydown = event => {
   if (event.key === 'Enter') {
     event.preventDefault();
     clearTimeout(searchTimer);
-    updateSearchView();
+    updateSearchView(false);
     refresh();
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    updateSearchView(false);
   }
 };
 $('category').onchange = () => {
@@ -337,12 +1035,6 @@ $('inventory').addEventListener('click', event => {
     showComponentDetails(componentButton.dataset.componentId);
   }
 });
-$('recent-components-list').addEventListener('click', event => {
-  const componentButton = event.target.closest('[data-component-id]');
-  if (componentButton) {
-    showComponentDetails(componentButton.dataset.componentId);
-  }
-});
 $('low-stock-alert-items').addEventListener('click', event => {
   const componentButton = event.target.closest('[data-component-id]');
   if (componentButton) {
@@ -358,6 +1050,58 @@ $('view-low-stock').onclick = () => {
   refresh();
   $('inventory').scrollIntoView({ behavior: 'smooth', block: 'start' });
 };
+$('inventory-help-trigger').onclick = openCurrentPageHelp;
+$('start-site-tour').onclick = startSiteTour;
+$('site-tour-previous').onclick = () => {
+  if (siteTourIndex !== null) showSiteTourStep(siteTourIndex - 1);
+};
+$('site-tour-next').onclick = () => {
+  if (siteTourIndex === null) return;
+  const steps = getSiteTourSteps();
+  if (siteTourIndex === steps.length - 1) {
+    finishSiteTour();
+  } else {
+    showSiteTourStep(siteTourIndex + 1);
+  }
+};
+$('site-tour-skip').onclick = finishSiteTour;
+$('close-site-tour').onclick = finishSiteTour;
+$('site-tour').addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    finishSiteTour();
+    return;
+  }
+  if (event.key !== 'Tab') return;
+
+  const controls = [...$('site-tour').querySelectorAll('button:not(:disabled)')];
+  const firstControl = controls[0];
+  const lastControl = controls[controls.length - 1];
+  if (event.shiftKey && document.activeElement === firstControl) {
+    event.preventDefault();
+    lastControl.focus();
+  } else if (!event.shiftKey && document.activeElement === lastControl) {
+    event.preventDefault();
+    firstControl.focus();
+  }
+});
+$('close-inventory-help').onclick = () => $('inventory-help-dialog').close();
+$('done-inventory-help').onclick = () => $('inventory-help-dialog').close();
+$('inventory-help-dialog').addEventListener('cancel', event => {
+  event.preventDefault();
+  $('inventory-help-dialog').close();
+});
+$('inventory-help-dialog').addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    $('inventory-help-dialog').close();
+  }
+});
+$('inventory-help-dialog').addEventListener('click', event => {
+  if (event.target === $('inventory-help-dialog')) {
+    $('inventory-help-dialog').close();
+  }
+});
 $('component-details').addEventListener('click', event => {
   if (event.target.closest('[data-edit-component]') && currentComponent) {
     renderComponentEditForm(currentComponent);
@@ -844,6 +1588,9 @@ $('component-form').onsubmit = async event => {
 // ==================== LOAD AND FILTER INVENTORY =============
 let currentComponent = null;
 let availableSuppliers = [];
+let cachedInventoryItems = [];
+let inventorySuggestionsLoaded = false;
+let searchSuggestionsVisible = false;
 let refreshRequestId = 0;
 
 function populateSelect(select, values, placeholder) {
@@ -904,7 +1651,7 @@ function renderBranchList(branches) {
 }
 
 async function refresh() {
-  if (!token) return;
+  if (!authenticated) return;
   const requestId = ++refreshRequestId;
 
   $('inventory').innerHTML = `
@@ -976,6 +1723,10 @@ async function refresh() {
 
     availableSuppliers = suppliers;
     availableBranches = branches;
+    if (!search && !category && !supplier && !branch && !statusFilter) {
+      cachedInventoryItems = items;
+      inventorySuggestionsLoaded = true;
+    }
     populateSelect($('category'), categories, 'All categories');
     populateSelect($('supplier'), suppliers, 'All suppliers');
     populateSelect($('branch'), branches, 'All branches');
@@ -1019,22 +1770,6 @@ async function refresh() {
       </div>
     `;
 
-    const recentComponents = dashboard.recently_added || [];
-    $('recent-components-list').innerHTML = recentComponents.length
-      ? recentComponents.map(component => `
-          <button
-            class="recent-component"
-            type="button"
-            data-component-id="${component.id}"
-            aria-label="View recently added ${escapeHTML(component.name)}"
-          >
-            <span class="recent-component-name">${escapeHTML(component.name)}</span>
-            <span class="recent-component-meta">
-              ${escapeHTML(component.category)} · ${escapeHTML(component.sku)}
-            </span>
-          </button>
-        `).join('')
-      : '<p class="empty-state">No components have been added yet.</p>';
     renderLowStockAlert(dashboard);
     renderBarChart(
       $('category-chart'),
@@ -1050,6 +1785,7 @@ async function refresh() {
       item => item.quantity,
       'date'
     );
+    refreshSiteTourTarget();
 
     $('results-count').textContent =
       `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
@@ -1169,6 +1905,7 @@ async function refresh() {
         </tr>
       `;
     }).join('');
+    refreshSiteTourTarget();
 
   } catch (error) {
     if (requestId !== refreshRequestId) return;
@@ -1194,7 +1931,10 @@ async function refresh() {
 
 function renderSearchResults(items) {
   const search = $('search').value.trim();
-  if (!search) return;
+  if (!search) {
+    if (searchSuggestionsVisible) renderDefaultSearchSuggestions();
+    return;
+  }
 
   const status = $('search-results-status');
   const list = $('search-results-list');
@@ -1202,7 +1942,35 @@ function renderSearchResults(items) {
     ? `${items.length} ${items.length === 1 ? 'matching component' : 'matching components'}`
     : 'No matching components found.';
 
-  list.innerHTML = items.map(component => `
+  list.innerHTML = items.map(renderComponentSearchResult).join('');
+}
+
+function renderDefaultSearchSuggestions() {
+  const status = $('search-results-status');
+  const list = $('search-results-list');
+
+  if (!inventorySuggestionsLoaded) {
+    status.textContent = 'Loading inventory suggestions...';
+    list.replaceChildren();
+    return;
+  }
+
+  const components = cachedInventoryItems.slice(0, 5);
+  if (!components.length) {
+    status.textContent = 'No inventory items are available yet.';
+    list.replaceChildren();
+    return;
+  }
+
+  status.textContent = 'Choose an item, or type to search.';
+  list.innerHTML = `
+    <div class="search-suggestion-heading" role="presentation">Items</div>
+    ${components.map(renderComponentSearchResult).join('')}
+  `;
+}
+
+function renderComponentSearchResult(component) {
+  return `
     <button
       class="search-result"
       type="button"
@@ -1225,7 +1993,7 @@ function renderSearchResults(items) {
         ${component.quantity} in stock · ₹${Number(component.unit_price).toFixed(2)}
       </span>
     </button>
-  `).join('');
+  `;
 }
 
 async function showComponentDetails(componentId) {
@@ -1272,10 +2040,7 @@ async function loadStockMovementHistory(componentId) {
         <ol class="stock-movement-list" aria-label="Recorded stock movements">
           ${movements.map(movement => {
             const isStockIn = movement.movement_type === 'STOCK_IN';
-            const recordedAt = new Intl.DateTimeFormat(undefined, {
-              dateStyle: 'medium',
-              timeStyle: 'short'
-            }).format(new Date(movement.timestamp));
+            const recordedAt = formatDateTime(movement.timestamp);
             return `
               <li class="stock-movement-entry">
                 <div class="stock-movement-entry-heading">
@@ -1395,10 +2160,7 @@ function renderComponentDetails(component) {
       ? `
         <div class="detail-item">
           <dt>Date added</dt>
-          <dd>${escapeHTML(new Intl.DateTimeFormat(undefined, {
-            dateStyle: 'medium',
-            timeStyle: 'short'
-          }).format(new Date(component.created_at)))}</dd>
+          <dd>${escapeHTML(formatDateTime(component.created_at))}</dd>
         </div>
       `
       : '';
@@ -1672,22 +2434,11 @@ let purchaseOrderComponents = [];
 let purchaseOrders = [];
 
 function openPurchaseOrders() {
-  $('search').value = '';
-  updateSearchView();
-  $('purchase-orders-section').classList.remove('hidden');
-  $('purchase-orders-section').scrollIntoView({
-    behavior: 'smooth',
-    block: 'start'
-  });
-  loadPurchaseOrders();
+  window.location.assign('/purchase-orders');
 }
 
 function closePurchaseOrders() {
-  $('purchase-orders-section').classList.add('hidden');
-  $('inventory-section').scrollIntoView({
-    behavior: 'smooth',
-    block: 'start'
-  });
+  window.location.assign('/inventory');
 }
 
 async function loadPurchaseOrders() {
@@ -1734,15 +2485,14 @@ function renderPurchaseOrders() {
 
   if (!purchaseOrders.length) {
     list.innerHTML = '<p class="empty-state">No purchase orders yet.</p>';
+    refreshSiteTourTarget();
     return;
   }
 
   list.innerHTML = purchaseOrders.map(order => {
     const supplierName =
       suppliersById.get(order.supplier_id) || `Supplier #${order.supplier_id}`;
-    const orderDate = new Intl.DateTimeFormat(undefined, {
-      dateStyle: 'medium'
-    }).format(new Date(order.order_date));
+    const orderDate = formatDateTime(order.order_date);
     const orderItems = order.items.map(item => {
       const component = componentsById.get(item.component_id);
       const componentName = component
@@ -1827,6 +2577,7 @@ function renderPurchaseOrders() {
       </article>
     `;
   }).join('');
+  refreshSiteTourTarget();
 }
 
 function appendPurchaseOrderItem() {
@@ -1991,10 +2742,7 @@ $('purchase-orders-list').addEventListener('click', async event => {
         ? `<h4>Receipt history</h4><ul>${receipts.map(receipt => {
           const componentId = orderItems.get(receipt.purchase_order_item_id);
           const componentName = components.get(componentId) || `Component #${componentId}`;
-          const receivedAt = new Intl.DateTimeFormat(undefined, {
-            dateStyle: 'medium',
-            timeStyle: 'short'
-          }).format(new Date(receipt.received_at));
+          const receivedAt = formatDateTime(receipt.received_at);
           return `<li>${escapeHTML(componentName)}: ${receipt.received_quantity} received on ${escapeHTML(receivedAt)}</li>`;
         }).join('')}</ul>`
         : '<p>No stock has been received yet.</p>';
@@ -2202,4 +2950,51 @@ confirmDeleteButton.textContent = 'Confirm Delete';
 
 
 // ==================== INITIALIZE APPLICATION =============
-setLoggedIn();
+const cachedRole = sessionStorage.getItem('eims_authenticated_role');
+const validRoles = ['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'STAFF'];
+const hadCachedSession = validRoles.includes(cachedRole);
+
+if (hadCachedSession) {
+  authenticated = true;
+  role = cachedRole;
+  setLoggedIn();
+} else {
+  sessionStorage.removeItem('eims_authenticated_role');
+}
+
+fetch('/api/me', { credentials: 'same-origin' })
+  .then(response => {
+    if (response.status === 401) return null;
+    if (!response.ok) {
+      throw new Error(`Session check failed (${response.status}).`);
+    }
+    return response.json();
+  })
+  .then(user => {
+    if (!user) {
+      authenticated = false;
+      role = null;
+      sessionStorage.removeItem('eims_authenticated_role');
+      setLoggedIn();
+      if (hadCachedSession) {
+        $('login-error').textContent =
+          'Your session has expired. Please log in again.';
+      }
+      return;
+    }
+
+    const roleChanged = role !== user.role;
+    const wasAuthenticated = authenticated;
+    authenticated = true;
+    role = user.role;
+    sessionStorage.setItem('eims_authenticated_role', role);
+    if (!wasAuthenticated || roleChanged) setLoggedIn();
+  })
+  .catch(error => {
+    console.error('Failed to verify session:', error);
+    if (!authenticated) {
+      $('login-card').classList.remove('hidden');
+      $('login-error').textContent =
+        'Unable to reach the server. Please try again.';
+    }
+  });

@@ -62,19 +62,6 @@ class BranchResponse(BaseModel):
     name: str
 
 
-class UserCreate(BaseModel):
-    username: str = Field(min_length=3, max_length=80)
-    password: str = Field(min_length=8, max_length=128)
-    role: str = Field(pattern="^(ADMIN|MANAGER|STAFF)$")
-
-
-class UserResponse(BaseModel):
-    id: int
-    username: str
-    role: str
-    active: bool
-
-
 class ComponentCreate(BaseModel):
     name: str = Field(
         min_length=1,

@@ -69,34 +69,6 @@ def test_stock_out_decreases_component_quantity(client, admin_token):
     assert updated.status_code == 200
     assert updated.json()["quantity"] == initial_quantity - 1
 
-    def test_stock_movement_metadata_is_recorded(client, admin_token):
-        component = get_component(client, admin_token)
-        component_id = component["id"]
-
-    response = client.post(
-        f"/api/inventory/{component_id}/movements",
-        headers=auth(admin_token),
-        json={
-            "movement_type": "STOCK_IN",
-            "quantity": 5,
-            "reason": "Supplier delivery",
-        },
-    )
-
-    assert response.status_code == 201
-
-    movement = response.json()
-
-    assert movement["component_id"] == component_id
-    assert movement["component_name"] == component["name"]
-    assert movement["movement_type"] == "STOCK_IN"
-    assert movement["quantity"] == 5
-    assert movement["reason"] == "Supplier delivery"
-    assert movement["user_id"] is not None
-    assert movement["timestamp"] is not None
-    assert movement["actor_role"] == "ADMIN"
-
-
 def test_stock_movement_metadata_is_recorded(client, admin_token):
     component = get_component(client, admin_token)
     component_id = component["id"]
